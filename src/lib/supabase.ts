@@ -261,3 +261,104 @@ export async function supabaseFetch(input: string, init: RequestInit = {}): Prom
         chaps.map((c: any, idx: number) => ({
           book_id: createdBook.id,
           chapter_number: c.chapterNumber || idx + 1,
+
+title: c.title || Chapter ${idx + 1},
+content: c.content || '',
+word_count: c.wordCount || String(c.content || '').split(/\s+/).filter(Boolean).length,
+})),
+);
+}
+return jsonResponse({ book: mapBook(createdBook) }, 201);
+}
+// 5. Single Book & Chapters (/api/books/:slugOrId)
+const bookMatch = path.match(/^/api/books/([^/]+)$/);
+if (bookMatch) {
+const idOrSlug = decodeURIComponent(bookMatch[1]);
+const isNumeric = /^\d+$/.test(idOrSlug);
+if (method === 'GET') {
+  const { data: book, error } = await supabase
+.from('books')
+.select(', author:users!books_author_id_fkey()')
+.eq(isNumeric ? 'id' : 'slug', isNumeric ? Number(idOrSlug) : idOrSlug)
+.single();
+if (error || !book) return jsonResponse({ error: 'Book not found' }, 404);
+const { data: chaps } = await supabase
+.from('chapters')
+.select('*')
+.eq('book_id', book.id)
+.order('chapter_number', { ascending: true });
+const { data: revs } = await supabase
+.from('reviews')
+.select('*, user:users!reviews_user_id_fkey(id, display_name, avatar_url)')
+.eq('book_id', book.id)
+.order('created_at', { ascending: false });
+return jsonResponse({
+book: mapBook(book),
+chapters: (chaps || []).map((c: any) => ({
+...c,
+bookId: c.book_id,
+chapterNumber: c.chapter_number,
+wordCount: c.word_count,
+})),
+reviews: revs || [],
+});
+}
+if (method === 'DELETE' && isNumeric) {
+await supabase.from('books').delete().eq('id', Number(idOrSlug));
+return jsonResponse({ ok: true });
+}
+if ((method === 'PATCH' || method === 'PUT') && isNumeric) {
+const updates: Record<string, unknown> = { updated_at: new Date().toISOString() };
+if (body.status) {
+updates.status = body.status;
+if (body.status === 'published') updates.published_at = new Date().toISOString();
+}
+if (typeof body.rejectionFeedback === 'string') updates.rejection_feedback = body.rejectionFeedback;
+if (typeof body.isFeatured === 'boolean') updates.is_featured = body.isFeatured;
+if (body.title) updates.title = body.title;
+if (body.description) updates.description = body.description;
+const { data: updated } = await supabase
+.from('books')
+.update(updates)
+.eq('id', Number(idOrSlug))
+.select(', author:users!books_author_id_fkey()')
+.single();
+return jsonResponse({ book: updated ? mapBook(updated) : null });
+}
+}
+// 6. Admin Overview (/api/admin/overview or /api/admin/books)
+if (path.startsWith('/api/admin')) {
+const [{ data: allBooks }, { data: allUsers }, { data: allComps }, { data: invites }] = await Promise.all([
+supabase.from('books').select(', author:users!books_author_id_fkey()').order('created_at', { ascending: false }),
+supabase.from('users').select('').order('created_at', { ascending: false }),
+supabase.from('competitions').select('').order('created_at', { ascending: false }),
+supabase.from('judge_invitations').select('*').order('created_at', { ascending: false }),
+]);
+return jsonResponse({
+books: (allBooks || []).map(mapBook),
+users: (allUsers || []).map((u: any) => ({ ...u, displayName: u.display_name, avatarUrl: u.avatar_url })),
+competitions: allComps || [],
+invitations: invites || [],
+reports: [],
+});
+// 7. Featured Authors, Discussions, Competitions
+if (path === '/api/authors' && method === 'GET') {
+const { data } = await supabase.from('users').select('*').eq('role', 'writer');
+return jsonResponse({ authors: (data || []).map((u: any) => ({ ...u, displayName: u.display_name, avatarUrl: u.avatar_url })) });
+}
+if (path === '/api/discussions' && method === 'GET') {
+const { data } = await supabase
+.from('discussions')
+.select('*, author:users!discussions_author_id_fkey(id, display_name, avatar_url)')
+.order('created_at', { ascending: false });
+return jsonResponse({ discussions: data || [] });
+}
+if (path === '/api/competitions' && method === 'GET') {
+const { data } = await supabase.from('competitions').select('*').order('deadline', { ascending: true });
+return jsonResponse({ competitions: data || [] });
+}
+if (path.startsWith('/api/reading-list')) return jsonResponse({ items: [], readingList: [] });
+if (path.startsWith('/api/notifications')) return jsonResponse({ notifications: [], unreadCount: 0 });
+if (method === 'GET') return jsonResponse({});
+return jsonResponse({ ok: true, ...body });
+} 
