@@ -392,7 +392,7 @@ export async function supabaseFetch(
       items: books
     });
   }
-
+  
   // --------------------------------------------------
   // 4. CREATE BOOK / SUBMIT MANUSCRIPT
   // --------------------------------------------------
@@ -404,77 +404,86 @@ export async function supabaseFetch(
       return json({ error: 'Please sign in first.' }, 401);
     }
 
-    if (!body.title || typeof body.title !== 'string') {
-      return json({ error: 'A book title is required.' }, 400);
+    if (me.status !== 'active') {
+      return json({
+        error: 'Your account must be active to submit a manuscript.'
+      }, 403);
     }
 
-    const slug =
-      `${body.title.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${Date.now().toString(36)}`;
+    if (!['writer', 'admin'].includes(me.role)) {
+      return json({
+        error: 'You need a writer account to submit a manuscript.'
+      }, 403);
+    }
 
-    const chaps = Array.isArray(body.chapters)
-      ? body.chapters
-      : [];
+    if (
+      typeof body.title !== 'string' ||
+      !body.title.trim()
+    ) {
+      return json({
+        error: 'A valid book title is required.'
+      }, 400);
+    }
 
-    const totalWords = chaps.reduce(
-      (s: number, c: any) =>
-        s + (
-          c.wordCount ||
-          String(c.content || '').split(/\s+/).filter(Boolean).length
-        ),
-      0
+    if (
+      !Array.isArray(body.chapters) ||
+      body.chapters.length === 0
+    ) {
+      return json({
+        error: 'No chapters were found. Please upload a valid manuscript.'
+      }, 400);
+    }
+
+    const invalidChapter = body.chapters.some(
+      (chapter: any) =>
+        !chapter ||
+        typeof chapter !== 'object' ||
+        typeof chapter.content !== 'string'
     );
 
-    const { data: book, error } = await supabase
-      .from('books')
-      .insert({
-        slug,
-        title: body.title,
-        subtitle: body.subtitle || '',
-        description: body.description || '',
-        author_id: me.id,
-        genre: body.genre || 'Literary Fiction',
-        language: body.language || 'English',
-        cover_url: body.coverUrl || null,
-        cover_theme: body.coverTheme || 'walnut',
-        manuscript_filename: body.manuscriptFilename || null,
-        status: 'pending',
-        word_count: totalWords,
-      })
-      .select('*, author:users!books_author_id_fkey(*)')
-      .single();
-
-    if (error || !book) {
+    if (invalidChapter) {
       return json({
-        error: error?.message || 'Save failed.'
-      }, 500);
+        error: 'One or more chapters contain invalid data.'
+      }, 400);
     }
 
-    if (chaps.length > 0) {
-      const { error: chapterError } = await supabase
-        .from('chapters')
-        .insert(
-          chaps.map((c: any, idx: number) => ({
-            book_id: book.id,
-            chapter_number: c.chapterNumber || idx + 1,
-            title: c.title || `Chapter ${idx + 1}`,
-            content: c.content || '',
-            word_count:
-              c.wordCount ||
-              String(c.content || '').split(/\s+/).filter(Boolean).length,
-          }))
-        );
+    const slugBase = body.title
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/(^-|-$)/g, '');
 
-      if (chapterError) {
-        console.error('Chapter insertion failed:', chapterError.message);
-        return json({
-          error: 'The book was created, but its chapters could not be saved.',
-          bookId: book.id
-        }, 500);
+    const slug = `${slugBase || 'untitled'}-${Date.now().toString(36)}`;
+
+    const { data: createdBook, error } = await supabase.rpc(
+      'submit_manuscript_atomic',
+      {
+        p_slug: slug,
+        p_title: body.title.trim(),
+        p_subtitle: body.subtitle || '',
+        p_description: body.description || '',
+        p_genre: body.genre || 'Literary Fiction',
+        p_language: body.language || 'English',
+        p_cover_url: body.coverUrl || null,
+        p_cover_theme: body.coverTheme || 'walnut',
+        p_manuscript_filename: body.manuscriptFilename || null,
+        p_chapters: body.chapters.map((chapter: any, index: number) => ({
+          chapterNumber: Number(chapter.chapterNumber) || index + 1,
+          title: chapter.title || `Chapter ${index + 1}`,
+          content: chapter.content
+        }))
       }
+    );
+
+    if (error || !createdBook) {
+      console.error('Manuscript submission failed:', error);
+
+      return json({
+        error: error?.message || 'Manuscript submission failed.'
+      }, 400);
     }
 
     return json({
-      book: mapBook(book)
+      book: mapBook(createdBook)
     }, 201);
   }
 
