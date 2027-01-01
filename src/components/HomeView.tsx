@@ -99,7 +99,7 @@ export function HomeView({
 
             <div className="lg:col-span-6 relative min-h-[300px] lg:min-h-[430px] overflow-hidden rounded-md bg-[#EDE6DA] dark:bg-[#231D19]">
               <img
-                src="/src/assets/images/hero_african_library_1798799655824.jpg"
+               src={`${import.meta.env.BASE_URL}src/assets/...`}
                 alt="Sunlit contemporary African literary library reading room"
                 referrerPolicy="no-referrer"
                 className="h-full w-full object-cover"
