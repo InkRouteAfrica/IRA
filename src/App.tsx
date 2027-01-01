@@ -66,10 +66,10 @@ export default function App() {
     setCatalogError('');
     try {
       const [bRes, aRes, cRes] = await Promise.all([
-        fetch('/api/books'),
-        fetch('/api/authors'),
-        fetch('/api/competitions'),
-      ]);
+  optionalAuthFetch('/api/books'),
+  optionalAuthFetch('/api/authors'),
+  optionalAuthFetch('/api/competitions'),
+]);
       if (!bRes.ok) throw new Error('Unable to load catalog.');
       const [bData, aData, cData] = await Promise.all([bRes.json(), aRes.json(), cRes.json()]);
       setBooks(bData.books || []);
