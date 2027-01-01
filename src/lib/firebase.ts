@@ -1,50 +1,30 @@
-import { initializeApp, getApps, getApp } from 'firebase/app';
-import {
-  getAuth,
-  GoogleAuthProvider,
-  signInWithPopup,
-  signOut,
-  sendEmailVerification,
-  sendPasswordResetEmail,
-  type User,
-} from 'firebase/auth';
-import firebaseConfig from '../../firebase-applet-config.json';
+import { supabase, supabaseFetch } from './supabase';
 
-const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
-export const auth = getAuth(app);
-export const googleAuthProvider = new GoogleAuthProvider();
-googleAuthProvider.setCustomParameters({ prompt: 'select_account' });
+export const auth = supabase.auth;
 
-export const signInWithGoogle = () => signInWithPopup(auth, googleAuthProvider);
-export const logOut = () => signOut(auth);
-export const requestEmailVerification = (user: User) => sendEmailVerification(user);
-export const requestPasswordReset = (email: string) => sendPasswordResetEmail(auth, email);
+export const signInWithGoogle = () =>
+  supabase.auth.signInWithOAuth({
+    provider: 'google',
+    options: { redirectTo: window.location.origin + import.meta.env.BASE_URL },
+  });
+
+export const logOut = () => supabase.auth.signOut();
+export const requestEmailVerification = async () => {};
+export const requestPasswordReset = (email: string) =>
+  supabase.auth.resetPasswordForEmail(email, {
+    redirectTo: window.location.origin + import.meta.env.BASE_URL,
+  });
 
 export async function authFetch(input: string, init: RequestInit = {}): Promise<Response> {
-  await auth.authStateReady();
-  const user = auth.currentUser;
-  if (!user) {
-    throw new Error('Please sign in to continue.');
+  if (input.startsWith('/api/')) {
+    return supabaseFetch(input, init);
   }
-  const token = await user.getIdToken();
-  const headers = new Headers(init.headers);
-  headers.set('Authorization', `Bearer ${token}`);
-  if (typeof init.body === 'string' && !headers.has('Content-Type')) {
-    headers.set('Content-Type', 'application/json');
-  }
-  return fetch(input, { ...init, headers });
+  return fetch(input, init);
 }
 
 export async function optionalAuthFetch(input: string, init: RequestInit = {}): Promise<Response> {
-  await auth.authStateReady();
-  const user = auth.currentUser;
-  const headers = new Headers(init.headers);
-  if (user) {
-    const token = await user.getIdToken();
-    headers.set('Authorization', `Bearer ${token}`);
+  if (input.startsWith('/api/')) {
+    return supabaseFetch(input, init);
   }
-  if (typeof init.body === 'string' && !headers.has('Content-Type')) {
-    headers.set('Content-Type', 'application/json');
-  }
-  return fetch(input, { ...init, headers });
+  return fetch(input, init);
 }
