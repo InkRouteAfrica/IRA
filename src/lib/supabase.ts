@@ -1,8 +1,8 @@
-
 import { createClient } from '@supabase/supabase-js';
 import * as pdfjsLib from 'pdfjs-dist';
 
-pdfjsLib.GlobalWorkerOptions.workerSrc = `https://unpkg.com/pdfjs-dist@${pdfjsLib.version}/build/pdf.worker.min.mjs`;
+pdfjsLib.GlobalWorkerOptions.workerSrc =
+  `https://unpkg.com/pdfjs-dist@${pdfjsLib.version}/build/pdf.worker.min.mjs`;
 
 export const supabase = createClient(
   import.meta.env.VITE_SUPABASE_URL || '',
@@ -39,14 +39,23 @@ function mapBook(b: any) {
 }
 
 async function getMe() {
-  const { data: { user } } = await supabase.auth.getUser();
-  if (!user) return null;
+  const {
+    data: { user },
+    error: authError
+  } = await supabase.auth.getUser();
 
-  const { data } = await supabase
+  if (authError || !user) return null;
+
+  const { data, error } = await supabase
     .from('users')
     .select('*')
     .eq('uid', user.id)
     .maybeSingle();
+
+  if (error) {
+    console.error('Profile lookup failed:', error.message);
+    return null;
+  }
 
   return data;
 }
@@ -74,7 +83,10 @@ async function extractPdf(file: File) {
     'gi'
   );
 
-  const parts = cleaned.split(rx).filter((p) => p.trim().length > 0);
+  const parts = cleaned.split(rx).filter(
+    (p) => p.trim().length > 0
+  );
+
   const chapters: any[] = [];
 
   if (parts.length > 1) {
@@ -117,16 +129,37 @@ export async function supabaseFetch(
   const url = new URL(input, window.location.origin);
   const path = url.pathname;
   const method = (init.method || 'GET').toUpperCase();
-  const body = typeof init.body === 'string'
-    ? JSON.parse(init.body)
-    : {};
+
+  let body: any = {};
+
+  if (typeof init.body === 'string') {
+    try {
+      body = JSON.parse(init.body);
+    } catch {
+      return json({ error: 'Invalid request body.' }, 400);
+    }
+  }
+
+  // --------------------------------------------------
+  // 1. USER PROFILE AND AUTHENTICATION
+  // --------------------------------------------------
 
   if (
-    ['/api/me', '/api/auth/sync', '/api/users/me', '/api/profile'].includes(path)
+    [
+      '/api/me',
+      '/api/auth/sync',
+      '/api/users/me',
+      '/api/profile'
+    ].includes(path)
   ) {
-    const { data: { user } } = await supabase.auth.getUser();
+    const {
+      data: { user },
+      error: authError
+    } = await supabase.auth.getUser();
 
-    if (!user) return json({ error: 'Not signed in' }, 401);
+    if (authError || !user) {
+      return json({ error: 'Not signed in.' }, 401);
+    }
 
     const email = (user.email || '').toLowerCase();
 
@@ -142,14 +175,22 @@ export async function supabaseFetch(
       .eq('status', 'pending')
       .maybeSingle();
 
-    let { data: profile } = await supabase
+    let { data: profile, error: profileError } = await supabase
       .from('users')
       .select('*')
       .eq('uid', user.id)
       .maybeSingle();
 
+    if (profileError) {
+      return json({ error: profileError.message }, 500);
+    }
+
     if (!profile) {
-      const { data: created } = await supabase
+      const requestedRole = ['reader', 'writer'].includes(body.role)
+        ? body.role
+        : 'reader';
+
+      const { data: created, error } = await supabase
         .from('users')
         .insert({
           uid: user.id,
@@ -162,7 +203,7 @@ export async function supabaseFetch(
             ? 'admin'
             : invite
               ? 'judge'
-              : (body.role || 'reader'),
+              : requestedRole,
           onboarding_complete:
             isAdmin || !!invite || !!body.onboardingComplete,
           avatar_url: user.user_metadata?.avatar_url || null,
@@ -171,71 +212,104 @@ export async function supabaseFetch(
         .select()
         .single();
 
+      if (error) {
+        return json({ error: error.message }, 500);
+      }
+
       profile = created;
-    } else if (
-      method === 'PATCH' ||
-      method === 'PUT' ||
-      method === 'POST'
-    ) {
-      const updates: Record<string, unknown> = {
-        updated_at: new Date().toISOString()
-      };
-
+    } else {
       if (
-        body.role &&
-        ['reader', 'writer'].includes(body.role) &&
-        profile.role !== 'admin'
+        method === 'PATCH' ||
+        method === 'PUT' ||
+        method === 'POST'
       ) {
-        updates.role = body.role;
+        const updates: Record<string, unknown> = {
+          updated_at: new Date().toISOString()
+        };
+
+        if (
+          body.role &&
+          ['reader', 'writer'].includes(body.role) &&
+          profile.role !== 'admin'
+        ) {
+          updates.role = body.role;
+        }
+
+        if (typeof body.onboardingComplete === 'boolean') {
+          updates.onboarding_complete = body.onboardingComplete;
+        }
+
+        if (typeof body.displayName === 'string') {
+          updates.display_name = body.displayName;
+        }
+
+        if (typeof body.bio === 'string') {
+          updates.bio = body.bio;
+        }
+
+        if (typeof body.country === 'string') {
+          updates.country = body.country;
+        }
+
+        const { data: updated, error } = await supabase
+          .from('users')
+          .update(updates)
+          .eq('id', profile.id)
+          .select()
+          .single();
+
+        if (error) {
+          return json({ error: error.message }, 500);
+        }
+
+        if (updated) profile = updated;
       }
 
-      if (typeof body.onboardingComplete === 'boolean') {
-        updates.onboarding_complete = body.onboardingComplete;
+      if (isAdmin && profile.role !== 'admin') {
+        const { data: promoted, error } = await supabase
+          .from('users')
+          .update({
+            role: 'admin',
+            onboarding_complete: true
+          })
+          .eq('id', profile.id)
+          .select()
+          .single();
+
+        if (error) {
+          return json({ error: error.message }, 500);
+        }
+
+        if (promoted) profile = promoted;
       }
-
-      if (typeof body.displayName === 'string') {
-        updates.display_name = body.displayName;
-      }
-
-      if (typeof body.bio === 'string') updates.bio = body.bio;
-      if (typeof body.country === 'string') updates.country = body.country;
-
-      const { data: updated } = await supabase
-        .from('users')
-        .update(updates)
-        .eq('id', profile.id)
-        .select()
-        .single();
-
-      if (updated) profile = updated;
-    } else if (isAdmin && profile.role !== 'admin') {
-      const { data: promoted } = await supabase
-        .from('users')
-        .update({
-          role: 'admin',
-          onboarding_complete: true
-        })
-        .eq('id', profile.id)
-        .select()
-        .single();
-
-      if (promoted) profile = promoted;
     }
 
-    const mapped = profile ? {
-      ...profile,
-      displayName: profile.display_name,
-      avatarUrl: profile.avatar_url,
-      socialLinks: profile.social_links,
-      emailVerified: profile.email_verified,
-      isFeaturedAuthor: profile.is_featured_author,
-      onboardingComplete: profile.onboarding_complete,
-    } : null;
+    const mapped = profile
+      ? {
+          ...profile,
+          displayName: profile.display_name,
+          avatarUrl: profile.avatar_url,
+          socialLinks: profile.social_links,
+          emailVerified: profile.email_verified,
+          isFeaturedAuthor: profile.is_featured_author,
+          onboardingComplete: profile.onboarding_complete,
+        }
+      : null;
 
-    return json({ user: mapped, profile: mapped });
+    return json({
+      user: mapped,
+      profile: mapped
+    });
   }
 
-  if (path === '/api/manuscripts/extract' && method === 'POST') {
+  // --------------------------------------------------
+  // 2. PDF MANUSCRIPT EXTRACTION
+  // --------------------------------------------------
+
+  if (
+    path === '/api/manuscripts/extract' &&
+    method === 'POST'
+  ) {
     if (!(init.body instanceof FormData)) {
       return json({ error: 'No PDF provided.' }, 400);
     }
@@ -244,6 +318,10 @@ export async function supabaseFetch(
 
     if (!(file instanceof File)) {
       return json({ error: 'Invalid PDF file.' }, 400);
+    }
+
+    if (file.type !== 'application/pdf') {
+      return json({ error: 'Please upload a PDF file.' }, 400);
     }
 
     try {
@@ -257,6 +335,10 @@ export async function supabaseFetch(
     }
   }
 
+  // --------------------------------------------------
+  // 3. BOOK CATALOGUE
+  // --------------------------------------------------
+
   if (path === '/api/books' && method === 'GET') {
     const mine = url.searchParams.get('mine') === 'true';
 
@@ -265,19 +347,24 @@ export async function supabaseFetch(
       url.searchParams.get('status') === 'all';
 
     const genre = url.searchParams.get('genre');
+
     const search =
       url.searchParams.get('search') ||
       url.searchParams.get('q');
 
     let query = supabase
       .from('books')
-      .select('*, author:users!books_author_id_fkey(id, display_name, avatar_url, country, bio, is_featured_author)')
+      .select(
+        '*, author:users!books_author_id_fkey(id, display_name, avatar_url, country, bio, is_featured_author)'
+      )
       .order('created_at', { ascending: false });
 
     if (mine) {
       const me = await getMe();
 
-      if (!me) return json({ books: [] });
+      if (!me) {
+        return json({ books: [], items: [] }, 401);
+      }
 
       query = query.eq('author_id', me.id);
     } else if (!all) {
@@ -294,20 +381,35 @@ export async function supabaseFetch(
 
     const { data, error } = await query;
 
-    if (error) return json({ error: error.message }, 500);
+    if (error) {
+      return json({ error: error.message }, 500);
+    }
 
     const books = (data || []).map(mapBook);
 
-    return json({ books, items: books });
+    return json({
+      books,
+      items: books
+    });
   }
+
+  // --------------------------------------------------
+  // 4. CREATE BOOK / SUBMIT MANUSCRIPT
+  // --------------------------------------------------
 
   if (path === '/api/books' && method === 'POST') {
     const me = await getMe();
 
-    if (!me) return json({ error: 'Please sign in first.' }, 401);
+    if (!me) {
+      return json({ error: 'Please sign in first.' }, 401);
+    }
+
+    if (!body.title || typeof body.title !== 'string') {
+      return json({ error: 'A book title is required.' }, 400);
+    }
 
     const slug =
-      `${(body.title || 'untitled').toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${Date.now().toString(36)}`;
+      `${body.title.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${Date.now().toString(36)}`;
 
     const chaps = Array.isArray(body.chapters)
       ? body.chapters
@@ -348,7 +450,7 @@ export async function supabaseFetch(
     }
 
     if (chaps.length > 0) {
-      await supabase
+      const { error: chapterError } = await supabase
         .from('chapters')
         .insert(
           chaps.map((c: any, idx: number) => ({
@@ -361,10 +463,24 @@ export async function supabaseFetch(
               String(c.content || '').split(/\s+/).filter(Boolean).length,
           }))
         );
+
+      if (chapterError) {
+        console.error('Chapter insertion failed:', chapterError.message);
+        return json({
+          error: 'The book was created, but its chapters could not be saved.',
+          bookId: book.id
+        }, 500);
+      }
     }
 
-    return json({ book: mapBook(book) }, 201);
+    return json({
+      book: mapBook(book)
+    }, 201);
   }
+
+  // --------------------------------------------------
+  // 5. INDIVIDUAL BOOK OPERATIONS
+  // --------------------------------------------------
 
   const bookMatch = path.match(/^\/api\/books\/([^/]+)$/);
 
@@ -382,37 +498,78 @@ export async function supabaseFetch(
         )
         .single();
 
-      if (error || !book) return json({ error: 'Not found' }, 404);
+      if (error || !book) {
+        return json({ error: 'Not found.' }, 404);
+      }
 
-      const { data: chaps } = await supabase
+      const { data: chaps, error: chapterError } = await supabase
         .from('chapters')
         .select('*')
         .eq('book_id', book.id)
         .order('chapter_number', { ascending: true });
 
-      const { data: revs } = await supabase
+      if (chapterError) {
+        return json({ error: chapterError.message }, 500);
+      }
+
+      const { data: revs, error: reviewError } = await supabase
         .from('reviews')
-        .select('*, user:users!reviews_user_id_fkey(id, display_name, avatar_url)')
+        .select(
+          '*, user:users!reviews_user_id_fkey(id, display_name, avatar_url)'
+        )
         .eq('book_id', book.id)
         .order('created_at', { ascending: false });
 
+      if (reviewError) {
+        return json({ error: reviewError.message }, 500);
+      }
+
       return json({
         book: mapBook(book),
+
         chapters: (chaps || []).map((c: any) => ({
           ...c,
           bookId: c.book_id,
           chapterNumber: c.chapter_number,
           wordCount: c.word_count
         })),
+
         reviews: revs || [],
       });
     }
 
     if (method === 'DELETE' && isNum) {
-      await supabase
+      const me = await getMe();
+
+      if (!me) {
+        return json({ error: 'Please sign in first.' }, 401);
+      }
+
+      const { data: existing } = await supabase
+        .from('books')
+        .select('id, author_id')
+        .eq('id', Number(idOrSlug))
+        .maybeSingle();
+
+      if (!existing) {
+        return json({ error: 'Book not found.' }, 404);
+      }
+
+      if (
+        existing.author_id !== me.id &&
+        me.role !== 'admin'
+      ) {
+        return json({ error: 'You are not authorised to delete this book.' }, 403);
+      }
+
+      const { error } = await supabase
         .from('books')
         .delete()
         .eq('id', Number(idOrSlug));
+
+      if (error) {
+        return json({ error: error.message }, 500);
+      }
 
       return json({ ok: true });
     }
@@ -421,11 +578,52 @@ export async function supabaseFetch(
       (method === 'PATCH' || method === 'PUT') &&
       isNum
     ) {
+      const me = await getMe();
+
+      if (!me) {
+        return json({ error: 'Please sign in first.' }, 401);
+      }
+
+      const { data: existing, error: existingError } = await supabase
+        .from('books')
+        .select('*')
+        .eq('id', Number(idOrSlug))
+        .maybeSingle();
+
+      if (existingError || !existing) {
+        return json({ error: 'Book not found.' }, 404);
+      }
+
+      const moderationRequested =
+        typeof body.status === 'string' ||
+        typeof body.isFeatured === 'boolean' ||
+        typeof body.rejectionFeedback === 'string';
+
+      if (moderationRequested && me.role !== 'admin') {
+        return json({
+          error: 'Only administrators can moderate manuscripts.'
+        }, 403);
+      }
+
+      if (
+        !moderationRequested &&
+        existing.author_id !== me.id &&
+        me.role !== 'admin'
+      ) {
+        return json({
+          error: 'You are not authorised to update this book.'
+        }, 403);
+      }
+
       const updates: Record<string, unknown> = {
         updated_at: new Date().toISOString()
       };
 
       if (body.status) {
+        if (!['pending', 'published', 'rejected'].includes(body.status)) {
+          return json({ error: 'Invalid manuscript status.' }, 400);
+        }
+
         updates.status = body.status;
 
         if (body.status === 'published') {
@@ -441,70 +639,211 @@ export async function supabaseFetch(
         updates.is_featured = body.isFeatured;
       }
 
-      if (body.title) updates.title = body.title;
-      if (body.description) updates.description = body.description;
+      if (typeof body.title === 'string') {
+        updates.title = body.title;
+      }
 
-      const { data: updated } = await supabase
+      if (typeof body.description === 'string') {
+        updates.description = body.description;
+      }
+
+      const { data: updated, error } = await supabase
         .from('books')
         .update(updates)
         .eq('id', Number(idOrSlug))
         .select('*, author:users!books_author_id_fkey(*)')
         .single();
 
+      if (error || !updated) {
+        return json({
+          error: error?.message || 'Book update failed.'
+        }, 500);
+      }
+
+      // Notify the author when a manuscript is published or rejected.
+      if (
+        updated &&
+        (body.status === 'published' || body.status === 'rejected')
+      ) {
+        const isPublished = body.status === 'published';
+
+        const { error: notificationError } = await supabase
+          .from('notifications')
+          .insert({
+            user_id: updated.author_id,
+            type: isPublished
+              ? 'book_published'
+              : 'book_rejected',
+            title: isPublished
+              ? 'Manuscript Published'
+              : 'Manuscript Revision Requested',
+            message: isPublished
+              ? `"${updated.title}" has been approved and is now live in the InkRoute Africa catalog.`
+              : `Feedback on "${updated.title}": ${body.rejectionFeedback || 'Please review editorial guidelines.'}`,
+            link_view: 'writer',
+            link_id: updated.id,
+          });
+
+        if (notificationError) {
+          console.error(
+            'Notification creation failed:',
+            notificationError.message
+          );
+        }
+      }
+
       return json({
-        book: updated ? mapBook(updated) : null
+        book: mapBook(updated)
       });
     }
   }
 
+  // --------------------------------------------------
+  // 6. ADMIN DASHBOARD AND ADMIN OPERATIONS
+  // --------------------------------------------------
+
   if (path.startsWith('/api/admin')) {
-    const [
-      { data: allBooks },
-      { data: allUsers },
-      { data: allComps },
-      { data: invites }
-    ] = await Promise.all([
-      supabase
-        .from('books')
-        .select('*, author:users!books_author_id_fkey(*)')
-        .order('created_at', { ascending: false }),
+    const me = await getMe();
 
-      supabase
-        .from('users')
-        .select('*')
-        .order('created_at', { ascending: false }),
+    if (!me) {
+      return json({ error: 'Please sign in first.' }, 401);
+    }
 
-      supabase
-        .from('competitions')
-        .select('*')
-        .order('created_at', { ascending: false }),
+    if (me.role !== 'admin') {
+      return json({ error: 'Administrator access required.' }, 403);
+    }
 
-      supabase
+    // Create judge invitation.
+    if (
+      path === '/api/admin/invitations' &&
+      method === 'POST'
+    ) {
+      if (!body.email || typeof body.email !== 'string') {
+        return json({ error: 'A valid email address is required.' }, 400);
+      }
+
+      const { data: invitation, error } = await supabase
         .from('judge_invitations')
-        .select('*')
-        .order('created_at', { ascending: false }),
-    ]);
+        .insert({
+          email: body.email.trim().toLowerCase(),
+          invited_by_id: me.id,
+          competition_id: body.competitionId || null,
+          note: body.note || '',
+        })
+        .select()
+        .single();
 
-    return json({
-      books: (allBooks || []).map(mapBook),
+      if (error) {
+        return json({ error: error.message }, 500);
+      }
 
-      users: (allUsers || []).map((u: any) => ({
-        ...u,
-        displayName: u.display_name,
-        avatarUrl: u.avatar_url
-      })),
+      return json({ invitation }, 201);
+    }
 
-      competitions: allComps || [],
-      invitations: invites || [],
-      reports: [],
-    });
+    // Create competition.
+    if (
+      path === '/api/admin/competitions' &&
+      method === 'POST'
+    ) {
+      if (!body.title || typeof body.title !== 'string') {
+        return json({ error: 'A competition title is required.' }, 400);
+      }
+
+      const { data: competition, error } = await supabase
+        .from('competitions')
+        .insert({
+          title: body.title,
+          description: body.description || '',
+          eligibility:
+            body.eligibility || 'Open to all African writers',
+          category: body.category || 'General',
+          prize_description: body.prizeDescription || '',
+          deadline: body.deadline || null,
+          status: 'open',
+        })
+        .select()
+        .single();
+
+      if (error) {
+        return json({ error: error.message }, 500);
+      }
+
+      return json({ competition }, 201);
+    }
+
+    // Admin dashboard data.
+    if (method === 'GET') {
+      const [
+        { data: allBooks, error: booksError },
+        { data: allUsers, error: usersError },
+        { data: allComps, error: competitionsError },
+        { data: invites, error: invitationsError }
+      ] = await Promise.all([
+        supabase
+          .from('books')
+          .select('*, author:users!books_author_id_fkey(*)')
+          .order('created_at', { ascending: false }),
+
+        supabase
+          .from('users')
+          .select('*')
+          .order('created_at', { ascending: false }),
+
+        supabase
+          .from('competitions')
+          .select('*')
+          .order('created_at', { ascending: false }),
+
+        supabase
+          .from('judge_invitations')
+          .select('*')
+          .order('created_at', { ascending: false }),
+      ]);
+
+      const errors = [
+        booksError,
+        usersError,
+        competitionsError,
+        invitationsError
+      ].filter(Boolean);
+
+      if (errors.length > 0) {
+        return json({
+          error: errors.map((e: any) => e.message).join('; ')
+        }, 500);
+      }
+
+      return json({
+        books: (allBooks || []).map(mapBook),
+
+        users: (allUsers || []).map((u: any) => ({
+          ...u,
+          displayName: u.display_name,
+          avatarUrl: u.avatar_url
+        })),
+
+        competitions: allComps || [],
+        invitations: invites || [],
+        reports: [],
+      });
+    }
+
+    return json({ error: 'Unsupported admin operation.' }, 405);
   }
 
+  // --------------------------------------------------
+  // 7. AUTHORS
+  // --------------------------------------------------
+
   if (path === '/api/authors' && method === 'GET') {
-    const { data } = await supabase
+    const { data, error } = await supabase
       .from('users')
       .select('*')
       .eq('role', 'writer');
+
+    if (error) {
+      return json({ error: error.message }, 500);
+    }
 
     return json({
       authors: (data || []).map((u: any) => ({
@@ -515,37 +854,262 @@ export async function supabaseFetch(
     });
   }
 
+  // --------------------------------------------------
+  // 8. DISCUSSIONS
+  // --------------------------------------------------
+
   if (path === '/api/discussions' && method === 'GET') {
-    const { data } = await supabase
+    const { data, error } = await supabase
       .from('discussions')
-      .select('*, author:users!discussions_author_id_fkey(id, display_name, avatar_url)')
+      .select(
+        '*, author:users!discussions_author_id_fkey(id, display_name, avatar_url)'
+      )
       .order('created_at', { ascending: false });
 
-    return json({ discussions: data || [] });
+    if (error) {
+      return json({ error: error.message }, 500);
+    }
+
+    return json({
+      discussions: data || []
+    });
   }
 
+  // --------------------------------------------------
+  // 9. COMPETITIONS
+  // --------------------------------------------------
+
   if (path === '/api/competitions' && method === 'GET') {
-    const { data } = await supabase
+    const { data, error } = await supabase
       .from('competitions')
       .select('*')
       .order('deadline', { ascending: true });
 
-    return json({ competitions: data || [] });
+    if (error) {
+      return json({ error: error.message }, 500);
+    }
+
+    return json({
+      competitions: data || []
+    });
   }
+
+  // --------------------------------------------------
+  // 10. READING LIST
+  // --------------------------------------------------
 
   if (path.startsWith('/api/reading-list')) {
-    return json({
-      items: [],
-      readingList: []
-    });
+    const me = await getMe();
+
+    if (!me) {
+      return json({
+        error: 'Please sign in first.',
+        items: [],
+        readingList: []
+      }, 401);
+    }
+
+    if (method === 'GET') {
+      const { data, error } = await supabase
+        .from('reading_list')
+        .select(
+          '*, book:books(*, author:users!books_author_id_fkey(id, display_name, avatar_url))'
+        )
+        .eq('user_id', me.id)
+        .order('last_read_at', { ascending: false });
+
+      if (error) {
+        return json({ error: error.message }, 500);
+      }
+
+      const items = (data || []).map((item: any) => ({
+        ...item,
+        userId: item.user_id,
+        bookId: item.book_id,
+        currentChapterNumber: item.current_chapter_number,
+        scrollPercent: item.scroll_percent,
+        progressPercent: item.progress_percent,
+        lastReadAt: item.last_read_at,
+        book: item.book ? mapBook(item.book) : null
+      }));
+
+      return json({
+        items,
+        readingList: items
+      });
+    }
+
+    if (
+      method === 'POST' ||
+      method === 'PUT' ||
+      method === 'PATCH'
+    ) {
+      const bookId = Number(body.bookId);
+
+      if (!Number.isInteger(bookId) || bookId <= 0) {
+        return json({ error: 'A valid book ID is required.' }, 400);
+      }
+
+      const now = new Date().toISOString();
+
+      const { data, error } = await supabase
+        .from('reading_list')
+        .upsert(
+          {
+            user_id: me.id,
+            book_id: bookId,
+            shelf: body.shelf || 'reading',
+            current_chapter_number:
+              body.currentChapterNumber ?? 1,
+            scroll_percent: body.scrollPercent ?? 0,
+            progress_percent: body.progressPercent ?? 0,
+            last_read_at: now,
+            updated_at: now,
+          },
+          {
+            onConflict: 'user_id,book_id'
+          }
+        )
+        .select()
+        .single();
+
+      if (error) {
+        return json({ error: error.message }, 500);
+      }
+
+      return json({
+        item: {
+          ...data,
+          userId: data.user_id,
+          bookId: data.book_id,
+          currentChapterNumber: data.current_chapter_number,
+          scrollPercent: data.scroll_percent,
+          progressPercent: data.progress_percent,
+          lastReadAt: data.last_read_at
+        }
+      });
+    }
+
+    if (method === 'DELETE') {
+      const pathBookId = path.match(
+        /^\/api\/reading-list\/(\d+)$/
+      )?.[1];
+
+      const bookId = Number(
+        url.searchParams.get('bookId') || pathBookId
+      );
+
+      if (!Number.isInteger(bookId) || bookId <= 0) {
+        return json({ error: 'A valid book ID is required.' }, 400);
+      }
+
+      const { error } = await supabase
+        .from('reading_list')
+        .delete()
+        .eq('user_id', me.id)
+        .eq('book_id', bookId);
+
+      if (error) {
+        return json({ error: error.message }, 500);
+      }
+
+      return json({ ok: true });
+    }
+
+    return json({ error: 'Unsupported reading-list operation.' }, 405);
   }
 
+  // --------------------------------------------------
+  // 11. NOTIFICATIONS
+  // --------------------------------------------------
+
   if (path.startsWith('/api/notifications')) {
-    return json({
-      notifications: [],
-      unreadCount: 0
-    });
+    const me = await getMe();
+
+    if (!me) {
+      return json({
+        notifications: [],
+        unreadCount: 0
+      }, 401);
+    }
+
+    if (method === 'GET') {
+      const { data, error } = await supabase
+        .from('notifications')
+        .select('*')
+        .eq('user_id', me.id)
+        .order('created_at', { ascending: false })
+        .limit(50);
+
+      if (error) {
+        return json({ error: error.message }, 500);
+      }
+
+      const notifications = (data || []).map((n: any) => ({
+        ...n,
+        userId: n.user_id,
+        linkView: n.link_view,
+        linkId: n.link_id,
+        isRead: n.is_read,
+        createdAt: n.created_at
+      }));
+
+      const unreadCount = notifications.filter(
+        (n: any) => !n.isRead
+      ).length;
+
+      return json({
+        notifications,
+        unreadCount
+      });
+    }
+
+    if (
+      method === 'PATCH' ||
+      method === 'POST'
+    ) {
+      const notificationId = path.match(
+        /^\/api\/notifications\/(\d+)$/
+      )?.[1];
+
+      if (notificationId) {
+        const { data, error } = await supabase
+          .from('notifications')
+          .update({ is_read: true })
+          .eq('id', Number(notificationId))
+          .eq('user_id', me.id)
+          .select()
+          .maybeSingle();
+
+        if (error) {
+          return json({ error: error.message }, 500);
+        }
+
+        return json({
+          ok: true,
+          notification: data
+        });
+      }
+
+      const { error } = await supabase
+        .from('notifications')
+        .update({ is_read: true })
+        .eq('user_id', me.id)
+        .eq('is_read', false);
+
+      if (error) {
+        return json({ error: error.message }, 500);
+      }
+
+      return json({ ok: true });
+    }
+
+    return json({ error: 'Unsupported notification operation.' }, 405);
   }
+
+  // --------------------------------------------------
+  // 12. FALLBACK
+  // --------------------------------------------------
 
   return method === 'GET'
     ? json({})
