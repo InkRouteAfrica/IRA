@@ -1,0 +1,6 @@
+{
+  "name": "InkRoute Africa",
+  "description": "Digital publishing, reading room, and literary community platform connecting African readers, writers, judges, and publishers.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

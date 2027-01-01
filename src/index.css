@@ -1,0 +1,81 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --surface-canvas: #FAF7F2;
+    --surface-paper: #F4EFE6;
+    --surface-elevated: #FFFFFF;
+    --surface-border: #E5DDD0;
+    --ink-primary: #1F1A17;
+    --ink-secondary: #5C5248;
+    --ink-muted: #7C7064;
+    --accent-walnut: #6B4423;
+    --accent-walnut-hover: #533319;
+    --accent-gold: #A67C37;
+    --font-display: 'Fraunces', Georgia, serif;
+    --font-reading: 'Source Serif 4', Georgia, serif;
+    --font-sans: 'Plus Jakarta Sans', system-ui, sans-serif;
+  }
+
+  .dark {
+    --surface-canvas: #14110F;
+    --surface-paper: #1C1815;
+    --surface-elevated: #231D19;
+    --surface-border: #332B25;
+    --ink-primary: #F2ECE3;
+    --ink-secondary: #C6BAB0;
+    --ink-muted: #988B7F;
+    --accent-walnut: #C89F5C;
+    --accent-walnut-hover: #D8B372;
+    --accent-gold: #D4AE6A;
+  }
+
+  html {
+    font-family: var(--font-sans);
+    scroll-behavior: smooth;
+  }
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-reading {
+  font-family: var(--font-reading);
+}
+
+.font-sans-ui {
+  font-family: var(--font-sans);
+}
+
+.drop-cap::first-letter {
+  font-family: var(--font-display);
+  float: left;
+  font-size: 3.6rem;
+  line-height: 0.85;
+  padding-right: 0.55rem;
+  padding-top: 0.25rem;
+  font-weight: 500;
+  color: var(--accent-walnut);
+}
+
+.book-3d-stage {
+  perspective: 1400px;
+}
+
+.book-spine-shadow {
+  box-shadow:
+    inset 4px 0 10px rgba(0, 0, 0, 0.22),
+    10px 18px 34px -10px rgba(31, 26, 23, 0.28);
+}
+
+.dark .book-spine-shadow {
+  box-shadow:
+    inset 4px 0 10px rgba(0, 0, 0, 0.45),
+    12px 20px 40px -10px rgba(0, 0, 0, 0.65);
+}
+
+.text-balance {
+  text-wrap: balance;
+}
