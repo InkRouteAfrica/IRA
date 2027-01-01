@@ -28,6 +28,12 @@ jobs:
         run: bun install
 
       - name: Build project
+        env:
+          VITE_SUPABASE_URL: ${{ https://nzntvimokeojwfwoyrur.supabase.co }}
+          VITE_SUPABASE_ANON_KEY: ${{ sb_publishable_zvok2PMT9_0dZ5dnhdzZHg_ATHGlWQe }}
+        run: bun run build
+
+        
         run: bun run build
 
       - name: Setup Pages
