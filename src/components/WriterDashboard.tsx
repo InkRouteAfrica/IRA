@@ -60,9 +60,9 @@ export function WriterDashboard({ user, onStartReading, onRefreshCatalog }: Writ
     setLoading(true);
     try {
       const [booksRes, compRes] = await Promise.all([
-        authFetch('/api/books?mine=true'),
-        fetch('/api/competitions'),
-      ]);
+  authFetch('/api/books?mine=true'),
+  authFetch('/api/competitions'),
+]);
       const booksData = await booksRes.json();
       const compData = await compRes.json();
       setBooks(booksData.books || []);
@@ -111,19 +111,34 @@ export function WriterDashboard({ user, onStartReading, onRefreshCatalog }: Writ
         body: formData,
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Could not process PDF.');
-      setManuscriptFilename(data.filename);
-      setChapters(data.chapters || []);
-      if (!title.trim()) {
-        setTitle(file.name.replace(/\.pdf$/i, '').replace(/[_-]+/g, ' '));
-      }
-      setNotice(`Extracted ${data.chapters.length} readable chapter(s) (${data.totalWords.toLocaleString()} words) from ${data.pageCount} PDF page(s). Review and refine below before submitting.`);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'PDF extraction failed.');
-    } finally {
-      setExtracting(false);
-    }
-  };
+
+if (!res.ok) {
+  throw new Error(data?.error || 'Could not process PDF.');
+}
+
+const extractedChapters = Array.isArray(data?.chapters)
+  ? data.chapters
+  : [];
+
+if (extractedChapters.length === 0) {
+  throw new Error(
+    'No readable chapters were extracted. Please check that the PDF contains selectable text and clearly labelled chapters.'
+  );
+}
+
+const totalWords = Number(data?.totalWords) || 0;
+const pageCount = Number(data?.pageCount) || 0;
+
+setManuscriptFilename(data.filename || file.name);
+setChapters(extractedChapters);
+
+if (!title.trim()) {
+  setTitle(file.name.replace(/\.pdf$/i, '').replace(/[_-]+/g, ' '));
+}
+
+setNotice(
+  `Extracted ${extractedChapters.length} readable chapter(s) (${totalWords.toLocaleString()} words) from ${pageCount} PDF page(s). Please review the chapters before submitting.`
+);
 
   const optimizeCoverImage = (file: File): Promise<string> =>
     new Promise((resolve, reject) => {
