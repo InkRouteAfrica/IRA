@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from 'recharts';
-import { BookOpen, Check, Star, X } from 'lucide-react';
+import { BookOpen, Check, Star, Trash2, X } from 'lucide-react';
 import { authFetch } from '../lib/firebase.ts';
 import type { BookSummary, CompetitionItem } from '../types.ts';
 
@@ -57,6 +57,9 @@ export function AdminDashboard({ onStartReading, onRefreshCatalog }: AdminDashbo
 
   const [rejectingBookId, setRejectingBookId] = useState<number | null>(null);
   const [rejectFeedback, setRejectFeedback] = useState('');
+  const [confirmDeleteBookId, setConfirmDeleteBookId] = useState<number | null>(null);
+  const [deletingBookId, setDeletingBookId] = useState<number | null>(null);
+  const [deleteReason, setDeleteReason] = useState('');
 
   // Invite judge state
   const [inviteEmail, setInviteEmail] = useState('');
@@ -113,6 +116,42 @@ export function AdminDashboard({ onStartReading, onRefreshCatalog }: AdminDashbo
       setRejectFeedback('');
       await loadAll();
       onRefreshCatalog();
+    }
+  };
+
+  const handleDeleteBook = async (book: BookSummary) => {
+    setDeletingBookId(book.id);
+    setNotice('');
+    try {
+      const trimmedReason = deleteReason.trim();
+      const res = await authFetch(`/api/books/${book.id}`, {
+        method: 'DELETE',
+        body: trimmedReason ? JSON.stringify({ reason: trimmedReason }) : undefined,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setNotice(data.error || 'Could not delete manuscript.');
+        return;
+      }
+      setConfirmDeleteBookId(null);
+      setDeleteReason('');
+      if (rejectingBookId === book.id) {
+        setRejectingBookId(null);
+        setRejectFeedback('');
+      }
+      if (book.authorId && data.emailStatus === 'sent') {
+        setNotice(`"${book.title}" has been deleted. The writer was notified by email and in-app alert.`);
+      } else if (data.emailStatus === 'not_configured') {
+        setNotice(`"${book.title}" has been deleted. An in-app alert was sent to the writer (email sending requires RESEND_API_KEY in Secrets).`);
+      } else if (data.emailStatus === 'failed') {
+        setNotice(`"${book.title}" has been deleted. An in-app alert was sent to the writer, though the email could not be delivered.`);
+      } else {
+        setNotice(`"${book.title}" has been permanently deleted.`);
+      }
+      await loadAll();
+      onRefreshCatalog();
+    } finally {
+      setDeletingBookId(null);
     }
   };
 
@@ -346,98 +385,153 @@ export function AdminDashboard({ onStartReading, onRefreshCatalog }: AdminDashbo
       {/* PUBLICATIONS */}
       {tab === 'publications' && (
         <div className="space-y-4">
-          {books.map((book) => (
-            <div
-              key={book.id}
-              className="rounded-md border border-[#E5DDD0] dark:border-[#332B25] bg-[#FFFFFF] dark:bg-[#1E1916] p-5 space-y-3"
-            >
-              <div className="flex flex-wrap items-start justify-between gap-4">
-                <div>
-                  <p className="text-xs text-[#7C7064]">
-                    {book.status.toUpperCase()} · {book.genre} · {book.authorName} · {book.chapterCount ?? 0} chapters
-                  </p>
-                  <h3 className="font-display text-xl text-[#1F1A17] dark:text-[#F2ECE3]">{book.title}</h3>
-                  <p className="mt-1 text-xs text-[#5C5248] dark:text-[#C6BAB0] max-w-2xl">{book.description}</p>
-                </div>
+          {books.length === 0 ? (
+            <p className="text-sm text-[#7C7064]">No manuscripts submitted yet.</p>
+          ) : (
+            books.map((book) => (
+              <div
+                key={book.id}
+                className="rounded-md border border-[#E5DDD0] dark:border-[#332B25] bg-[#FFFFFF] dark:bg-[#1E1916] p-5 space-y-3"
+              >
+                <div className="flex flex-wrap items-start justify-between gap-4">
+                  <div>
+                    <p className="text-xs text-[#7C7064]">
+                      {book.status.toUpperCase()} · {book.genre} · {book.authorName} · {book.chapterCount ?? 0} chapters
+                    </p>
+                    <h3 className="font-display text-xl text-[#1F1A17] dark:text-[#F2ECE3]">{book.title}</h3>
+                    <p className="mt-1 text-xs text-[#5C5248] dark:text-[#C6BAB0] max-w-2xl">{book.description}</p>
+                  </div>
 
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => onStartReading(book.id)}
-                    className="inline-flex items-center gap-1 rounded border border-[#D8CEC0] dark:border-[#3D332C] px-3 py-1.5 text-xs cursor-pointer"
-                  >
-                    <BookOpen className="h-3.5 w-3.5" />
-                    <span>Inspect</span>
-                  </button>
-                  {book.status !== 'published' && (
+                  <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
-                      onClick={() => handleBookDecision(book.id, 'publish')}
-                      className="inline-flex items-center gap-1 rounded bg-[#6B4423] px-3 py-1.5 text-xs font-semibold text-white cursor-pointer"
+                      onClick={() => onStartReading(book.id)}
+                      className="inline-flex items-center gap-1 rounded border border-[#D8CEC0] dark:border-[#3D332C] px-3 py-1.5 text-xs cursor-pointer"
                     >
-                      <Check className="h-3.5 w-3.5" />
-                      <span>Approve & Publish</span>
+                      <BookOpen className="h-3.5 w-3.5" />
+                      <span>Inspect</span>
                     </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => setRejectingBookId(book.id)}
-                    className="inline-flex items-center gap-1 rounded border border-[#7A3528]/40 px-3 py-1.5 text-xs text-[#7A3528] dark:text-[#E5A092] cursor-pointer"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                    <span>Reject</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleBookDecision(book.id, 'toggle_featured')}
-                    className={`inline-flex items-center gap-1 rounded border px-3 py-1.5 text-xs cursor-pointer ${
-                      book.isFeatured ? 'border-[#A67C37] text-[#A67C37]' : 'border-[#D8CEC0] dark:border-[#3D332C]'
-                    }`}
-                  >
-                    <Star className={`h-3.5 w-3.5 ${book.isFeatured ? 'fill-current' : ''}`} />
-                    <span>{book.isFeatured ? 'Featured' : 'Feature'}</span>
-                  </button>
+                    {book.status !== 'published' && (
+                      <button
+                        type="button"
+                        onClick={() => handleBookDecision(book.id, 'publish')}
+                        className="inline-flex items-center gap-1 rounded bg-[#6B4423] px-3 py-1.5 text-xs font-semibold text-white cursor-pointer"
+                      >
+                        <Check className="h-3.5 w-3.5" />
+                        <span>Approve & Publish</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setConfirmDeleteBookId(null);
+                        setRejectingBookId(book.id);
+                      }}
+                      className="inline-flex items-center gap-1 rounded border border-[#7A3528]/40 px-3 py-1.5 text-xs text-[#7A3528] dark:text-[#E5A092] cursor-pointer"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                      <span>Reject</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleBookDecision(book.id, 'toggle_featured')}
+                      className={`inline-flex items-center gap-1 rounded border px-3 py-1.5 text-xs cursor-pointer ${
+                        book.isFeatured ? 'border-[#A67C37] text-[#A67C37]' : 'border-[#D8CEC0] dark:border-[#3D332C]'
+                      }`}
+                    >
+                      <Star className={`h-3.5 w-3.5 ${book.isFeatured ? 'fill-current' : ''}`} />
+                      <span>{book.isFeatured ? 'Featured' : 'Feature'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRejectingBookId(null);
+                        setDeleteReason('');
+                        setConfirmDeleteBookId((prev) => (prev === book.id ? null : book.id));
+                      }}
+                      className="inline-flex items-center gap-1 rounded border border-[#7A3528]/40 px-3 py-1.5 text-xs text-[#7A3528] dark:text-[#E5A092] hover:bg-[#F9EFEC] dark:hover:bg-[#2B1B18] cursor-pointer"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      <span>Delete</span>
+                    </button>
+                  </div>
                 </div>
-              </div>
 
-              <div className="flex flex-wrap items-center gap-3 pt-2 border-t border-[#EFE8DC] dark:border-[#2E2621] text-xs">
-                <span className="text-[#7C7064]">Access Tier:</span>
-                {(['free', 'subscription', 'paid'] as const).map((tier) => (
-                  <button
-                    key={tier}
-                    type="button"
-                    onClick={() => handleMonetization(book, tier)}
-                    className={`capitalize px-2 py-0.5 rounded border cursor-pointer ${
-                      book.monetizationTier === tier
-                        ? 'border-[#6B4423] bg-[#6B4423]/10 text-[#6B4423] dark:text-[#D4AE6A]'
-                        : 'border-transparent text-[#7C7064]'
-                    }`}
-                  >
-                    {tier}
-                  </button>
-                ))}
-              </div>
-
-              {rejectingBookId === book.id && (
-                <div className="pt-2 flex flex-col sm:flex-row gap-2">
-                  <input
-                    type="text"
-                    value={rejectFeedback}
-                    onChange={(e) => setRejectFeedback(e.target.value)}
-                    placeholder="Provide editorial feedback explaining why revisions are needed..."
-                    className="flex-1 rounded border border-[#DCD2C4] dark:border-[#3A312A] bg-transparent px-3 py-1.5 text-xs"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => handleBookDecision(book.id, 'reject', rejectFeedback)}
-                    className="rounded bg-[#7A3528] px-3 py-1.5 text-xs font-semibold text-white cursor-pointer"
-                  >
-                    Send Rejection
-                  </button>
+                <div className="flex flex-wrap items-center gap-3 pt-2 border-t border-[#EFE8DC] dark:border-[#2E2621] text-xs">
+                  <span className="text-[#7C7064]">Access Tier:</span>
+                  {(['free', 'subscription', 'paid'] as const).map((tier) => (
+                    <button
+                      key={tier}
+                      type="button"
+                      onClick={() => handleMonetization(book, tier)}
+                      className={`capitalize px-2 py-0.5 rounded border cursor-pointer ${
+                        book.monetizationTier === tier
+                          ? 'border-[#6B4423] bg-[#6B4423]/10 text-[#6B4423] dark:text-[#D4AE6A]'
+                          : 'border-transparent text-[#7C7064]'
+                      }`}
+                    >
+                      {tier}
+                    </button>
+                  ))}
                 </div>
-              )}
-            </div>
-          ))}
+
+                {rejectingBookId === book.id && (
+                  <div className="pt-2 flex flex-col sm:flex-row gap-2">
+                    <input
+                      type="text"
+                      value={rejectFeedback}
+                      onChange={(e) => setRejectFeedback(e.target.value)}
+                      placeholder="Provide editorial feedback explaining why revisions are needed..."
+                      className="flex-1 rounded border border-[#DCD2C4] dark:border-[#3A312A] bg-transparent px-3 py-1.5 text-xs"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => handleBookDecision(book.id, 'reject', rejectFeedback)}
+                      className="rounded bg-[#7A3528] px-3 py-1.5 text-xs font-semibold text-white cursor-pointer"
+                    >
+                      Send Rejection
+                    </button>
+                  </div>
+                )}
+
+                {confirmDeleteBookId === book.id && (
+                  <div className="space-y-2.5 rounded-md border border-[#7A3528]/35 bg-[#F9EFEC] dark:bg-[#2B1B18] px-3.5 py-3 text-xs text-[#7A3528] dark:text-[#E7A396]">
+                    <p>
+                      Permanently delete &ldquo;{book.title}&rdquo; by {book.authorName}? The writer will receive an alert and email notification.
+                    </p>
+                    <input
+                      type="text"
+                      value={deleteReason}
+                      onChange={(e) => setDeleteReason(e.target.value)}
+                      placeholder="Optional note or reason to include in the alert & email..."
+                      className="w-full rounded border border-[#7A3528]/30 bg-white/80 dark:bg-[#1E1513] px-3 py-1.5 text-xs text-[#1F1A17] dark:text-[#F2ECE3] focus:outline-none"
+                    />
+                    <div className="flex items-center justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setConfirmDeleteBookId(null);
+                          setDeleteReason('');
+                        }}
+                        disabled={deletingBookId === book.id}
+                        className="rounded border border-[#7A3528]/30 px-2.5 py-1 hover:bg-black/5 dark:hover:bg-white/5 cursor-pointer disabled:opacity-60"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteBook(book)}
+                        disabled={deletingBookId === book.id}
+                        className="rounded bg-[#7A3528] px-3 py-1 font-semibold text-white hover:bg-[#5E281E] cursor-pointer disabled:opacity-60"
+                      >
+                        {deletingBookId === book.id ? 'Deleting...' : 'Confirm Delete'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            ))
+          )}
         </div>
       )}
 

@@ -8,9 +8,10 @@ interface NotificationsDrawerProps {
   onClose: () => void;
   onNavigate: (view: AppView, id?: number) => void;
   onMarkedRead: () => void;
+  onItemRead?: (id: number) => void;
 }
 
-export function NotificationsDrawer({ open, onClose, onNavigate, onMarkedRead }: NotificationsDrawerProps) {
+export function NotificationsDrawer({ open, onClose, onNavigate, onMarkedRead, onItemRead }: NotificationsDrawerProps) {
   const [items, setItems] = useState<NotificationItem[]>([]);
   const [loading, setLoading] = useState(false);
 
@@ -30,6 +31,18 @@ export function NotificationsDrawer({ open, onClose, onNavigate, onMarkedRead }:
     await authFetch('/api/notifications/read-all', { method: 'POST' });
     setItems((prev) => prev.map((n) => ({ ...n, isRead: true })));
     onMarkedRead();
+  };
+
+  const handleOpenNotification = async (n: NotificationItem) => {
+    if (!n.isRead) {
+      await authFetch(`/api/notifications/${n.id}/read`, { method: 'PATCH' }).catch(() => {});
+      setItems((prev) => prev.map((item) => (item.id === n.id ? { ...item, isRead: true } : item)));
+      onItemRead?.(n.id);
+    }
+    if (n.linkView) {
+      onNavigate(n.linkView as AppView, n.linkId ?? undefined);
+    }
+    onClose();
   };
 
   return (
@@ -68,12 +81,7 @@ export function NotificationsDrawer({ open, onClose, onNavigate, onMarkedRead }:
               <button
                 key={n.id}
                 type="button"
-                onClick={() => {
-                  if (n.linkView) {
-                    onNavigate(n.linkView as AppView, n.linkId ?? undefined);
-                  }
-                  onClose();
-                }}
+                onClick={() => void handleOpenNotification(n)}
                 className={`w-full text-left px-6 py-4 hover:bg-[#F4EFE6] dark:hover:bg-[#231D19] cursor-pointer ${
                   !n.isRead ? 'bg-[#F4EFE6]/60 dark:bg-[#211B17]' : ''
                 }`}

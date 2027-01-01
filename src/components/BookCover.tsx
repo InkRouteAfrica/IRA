@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { BookOpen } from 'lucide-react';
 import { COVER_THEMES } from '../types.ts';
 
@@ -10,6 +10,7 @@ interface BookCoverProps {
   genre?: string;
   className?: string;
   compact?: boolean;
+  onImageError?: () => void;
 }
 
 export function BookCover({
@@ -20,8 +21,14 @@ export function BookCover({
   genre,
   className = '',
   compact = false,
+  onImageError,
 }: BookCoverProps) {
   const [imgFailed, setImgFailed] = useState(false);
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [coverUrl]);
+
   const theme = COVER_THEMES[coverTheme] ?? COVER_THEMES.walnut;
   const showImage = Boolean(coverUrl) && !imgFailed;
 
@@ -35,7 +42,10 @@ export function BookCover({
             src={coverUrl!}
             alt={`${title} by ${authorName}`}
             referrerPolicy="no-referrer"
-            onError={() => setImgFailed(true)}
+            onError={() => {
+              setImgFailed(true);
+              onImageError?.();
+            }}
             className="h-full w-full object-cover"
           />
           <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#1A1410]/85 via-[#1A1410]/18 to-transparent" />

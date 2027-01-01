@@ -9,6 +9,7 @@ interface AuthRoleModalProps {
   error?: string;
   onClose?: () => void;
   onSelect: (role: 'reader' | 'writer') => void;
+  onDirectSignIn?: () => void;
 }
 
 export function AuthRoleModal({
@@ -19,6 +20,7 @@ export function AuthRoleModal({
   error = '',
   onClose,
   onSelect,
+  onDirectSignIn,
 }: AuthRoleModalProps) {
   const [selected, setSelected] = useState<'reader' | 'writer'>(initialRole);
 
@@ -130,8 +132,18 @@ export function AuthRoleModal({
                 ? `Continue with Google as ${selected === 'writer' ? 'Writer' : 'Reader'}`
                 : `Open ${selected === 'writer' ? 'Writer Workspace' : 'Reader Library'}`}
           </button>
+          {mode === 'signin' && onDirectSignIn && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={onDirectSignIn}
+              className="w-full text-center text-xs font-medium text-[#6B4423] dark:text-[#D4AE6A] hover:underline cursor-pointer disabled:opacity-60"
+            >
+              Already have an account? Sign in directly with Google
+            </button>
+          )}
           <p className="text-center text-xs text-[#7C7064] dark:text-[#988B7F]">
-            Invited judges are automatically upgraded to the Judge Dashboard upon signing in.
+            Invited judges and authorized accounts are taken straight to their assigned dashboard after signing in.
           </p>
         </div>
       </div>

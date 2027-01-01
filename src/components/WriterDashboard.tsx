@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback } from 'react';
-import { BookOpen, FileText, Plus, Trash2, Upload } from 'lucide-react';
+import { BookOpen, FileText, Image as ImageIcon, Link2, Plus, Trash2, Upload } from 'lucide-react';
 import { authFetch } from '../lib/firebase.ts';
 import {
   COVER_THEMES,
@@ -32,6 +32,12 @@ export function WriterDashboard({ user, onStartReading, onRefreshCatalog }: Writ
   const [language, setLanguage] = useState('English');
   const [coverTheme, setCoverTheme] = useState('walnut');
   const [coverUrl, setCoverUrl] = useState<string | null>(null);
+  const [coverMode, setCoverMode] = useState<'upload' | 'url'>('upload');
+  const [coverUrlInput, setCoverUrlInput] = useState('');
+  const [coverFileLabel, setCoverFileLabel] = useState<string | null>(null);
+  const [coverError, setCoverError] = useState('');
+  const [coverProcessing, setCoverProcessing] = useState(false);
+  const [coverDragging, setCoverDragging] = useState(false);
   const [manuscriptFilename, setManuscriptFilename] = useState<string | null>(null);
   const [chapters, setChapters] = useState<ChapterData[]>([
     { chapterNumber: 1, title: 'Chapter One', content: '', wordCount: 0 },
@@ -45,6 +51,10 @@ export function WriterDashboard({ user, onStartReading, onRefreshCatalog }: Writ
   const [entryCompId, setEntryCompId] = useState<number | null>(null);
   const [entryBookId, setEntryBookId] = useState<number | null>(null);
   const [entryStatement, setEntryStatement] = useState('');
+
+  // Delete confirmation
+  const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
+  const [deletingId, setDeletingId] = useState<number | null>(null);
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -77,6 +87,10 @@ export function WriterDashboard({ user, onStartReading, onRefreshCatalog }: Writ
     setLanguage('English');
     setCoverTheme('walnut');
     setCoverUrl(null);
+    setCoverMode('upload');
+    setCoverUrlInput('');
+    setCoverFileLabel(null);
+    setCoverError('');
     setManuscriptFilename(null);
     setChapters([{ chapterNumber: 1, title: 'Chapter One', content: '', wordCount: 0 }]);
     setError('');
@@ -111,26 +125,122 @@ export function WriterDashboard({ user, onStartReading, onRefreshCatalog }: Writ
     }
   };
 
-  const handleCoverUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    if (file.size > 1_600_000) {
-      setError('Cover image must be under 1.6 MB.');
+  const optimizeCoverImage = (file: File): Promise<string> =>
+    new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error('Could not read image file.'));
+      reader.onload = () => {
+        const result = reader.result;
+        if (typeof result !== 'string') {
+          reject(new Error('Invalid image file.'));
+          return;
+        }
+        // Keep compact PNG/JPEG/WebP files as-is to preserve crispness
+        if (file.size <= 900_000) {
+          resolve(result);
+          return;
+        }
+        const img = new window.Image();
+        img.onerror = () => reject(new Error('Could not decode image file.'));
+        img.onload = () => {
+          const maxW = 900;
+          const maxH = 1200;
+          const scale = Math.min(1, maxW / img.width, maxH / img.height);
+          const canvas = document.createElement('canvas');
+          canvas.width = Math.max(1, Math.round(img.width * scale));
+          canvas.height = Math.max(1, Math.round(img.height * scale));
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            resolve(result);
+            return;
+          }
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          const compressed = canvas.toDataURL('image/jpeg', 0.86);
+          if (compressed.length > 2_400_000) {
+            reject(new Error('Compressed cover is still too large. Please choose a smaller image.'));
+            return;
+          }
+          resolve(compressed);
+        };
+        img.src = result;
+      };
+      reader.readAsDataURL(file);
+    });
+
+  const processCoverFile = async (file: File) => {
+    const allowedTypes = ['image/png', 'image/jpeg', 'image/jpg', 'image/webp'];
+    if (!allowedTypes.includes(file.type)) {
+      setCoverError('Please upload a PNG, JPEG, or WebP image.');
       return;
     }
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setCoverUrl(reader.result);
+    if (file.size > 8 * 1024 * 1024) {
+      setCoverError('Cover image must be under 8 MB.');
+      return;
+    }
+    setCoverProcessing(true);
+    setCoverError('');
+    try {
+      const dataUrl = await optimizeCoverImage(file);
+      setCoverUrl(dataUrl);
+      setCoverUrlInput('');
+      setCoverFileLabel(`${file.name} (${(file.size / 1024).toFixed(0)} KB)`);
+    } catch (err) {
+      setCoverError(err instanceof Error ? err.message : 'Unable to load cover image.');
+    } finally {
+      setCoverProcessing(false);
+    }
+  };
+
+  const handleCoverUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file) {
+      void processCoverFile(file);
+    }
+    e.target.value = '';
+  };
+
+  const handleApplyCoverUrl = (rawValue?: string) => {
+    const trimmed = (rawValue ?? coverUrlInput).trim();
+    if (!trimmed) {
+      setCoverError('');
+      setCoverUrl(null);
+      return;
+    }
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+        setCoverError('Cover URL must start with https:// or http://');
+        return;
       }
-    };
-    reader.readAsDataURL(file);
+      setCoverError('');
+      setCoverFileLabel(null);
+      setCoverUrl(trimmed);
+    } catch {
+      setCoverError('Please enter a valid image URL starting with https:// or http://');
+    }
   };
 
   const handleSubmitBook = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
     setNotice('');
+    let effectiveCoverUrl = coverUrl;
+    if (coverMode === 'url' && coverUrlInput.trim()) {
+      const trimmed = coverUrlInput.trim();
+      try {
+        const parsed = new URL(trimmed);
+        if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+          setCoverError('Cover URL must start with https:// or http://');
+          setError('Please enter a valid cover image URL or clear it to use a cloth-bound cover.');
+          return;
+        }
+        effectiveCoverUrl = trimmed;
+      } catch {
+        setCoverError('Please enter a valid image URL starting with https:// or http://');
+        setError('Please enter a valid cover image URL or clear it to use a cloth-bound cover.');
+        return;
+      }
+    }
     const validChapters = chapters.filter((c) => c.title.trim() && c.content.trim());
     if (validChapters.length === 0) {
       setError('Please include at least one chapter with readable text.');
@@ -145,7 +255,7 @@ export function WriterDashboard({ user, onStartReading, onRefreshCatalog }: Writ
         genre,
         language,
         coverTheme,
-        coverUrl,
+        coverUrl: effectiveCoverUrl,
         manuscriptFilename,
         chapters: validChapters.map((c, idx) => ({
           chapterNumber: idx + 1,
@@ -191,6 +301,15 @@ export function WriterDashboard({ user, onStartReading, onRefreshCatalog }: Writ
       setLanguage(book.language);
       setCoverTheme(book.coverTheme);
       setCoverUrl(book.coverUrl);
+      setCoverError('');
+      setCoverFileLabel(null);
+      if (book.coverUrl && (book.coverUrl.startsWith('http://') || book.coverUrl.startsWith('https://'))) {
+        setCoverMode('url');
+        setCoverUrlInput(book.coverUrl);
+      } else {
+        setCoverMode('upload');
+        setCoverUrlInput('');
+      }
       setChapters(data.chapters || [{ chapterNumber: 1, title: 'Chapter 1', content: '', wordCount: 0 }]);
       setTab('submit');
     } catch (err) {
@@ -203,6 +322,34 @@ export function WriterDashboard({ user, onStartReading, onRefreshCatalog }: Writ
     if (res.ok) {
       await loadData();
       onRefreshCatalog();
+    }
+  };
+
+  const handleDeleteBook = async (book: BookSummary) => {
+    setError('');
+    setNotice('');
+    setDeletingId(book.id);
+    try {
+      const res = await authFetch(`/api/books/${book.id}`, { method: 'DELETE' });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || 'Unable to delete manuscript.');
+      }
+      if (editingBookId === book.id) {
+        resetForm();
+      }
+      setConfirmDeleteId(null);
+      setNotice(
+        user.role === 'admin'
+          ? `"${book.title}" has been permanently deleted.`
+          : `"${book.title}" has been permanently deleted. The administrator has been notified.`,
+      );
+      await loadData();
+      onRefreshCatalog();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to delete manuscript.');
+    } finally {
+      setDeletingId(null);
     }
   };
 
@@ -383,7 +530,42 @@ export function WriterDashboard({ user, onStartReading, onRefreshCatalog }: Writ
                         Withdraw
                       </button>
                     )}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setConfirmDeleteId((prev) => (prev === book.id ? null : book.id))
+                      }
+                      className="inline-flex items-center gap-1 text-[#7A3528] dark:text-[#E09B8C] hover:underline cursor-pointer"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      <span>Delete</span>
+                    </button>
                   </div>
+                  {confirmDeleteId === book.id && (
+                    <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-md border border-[#7A3528]/35 bg-[#F9EFEC] dark:bg-[#2B1B18] px-3.5 py-2.5 text-xs text-[#7A3528] dark:text-[#E7A396]">
+                      <span>
+                        Permanently delete &ldquo;{book.title}&rdquo;? This removes all chapters and cannot be undone.
+                      </span>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(null)}
+                          disabled={deletingId === book.id}
+                          className="rounded border border-[#7A3528]/30 px-2.5 py-1 hover:bg-black/5 dark:hover:bg-white/5 cursor-pointer disabled:opacity-60"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteBook(book)}
+                          disabled={deletingId === book.id}
+                          className="rounded bg-[#7A3528] px-3 py-1 font-semibold text-white hover:bg-[#5E281E] cursor-pointer disabled:opacity-60"
+                        >
+                          {deletingId === book.id ? 'Deleting...' : 'Confirm Delete'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
             ))}
@@ -587,26 +769,145 @@ export function WriterDashboard({ user, onStartReading, onRefreshCatalog }: Writ
                 coverUrl={coverUrl}
                 coverTheme={coverTheme}
                 genre={genre}
+                onImageError={() =>
+                  setCoverError('Could not load image preview. Check that the link points directly to an image file.')
+                }
               />
             </div>
 
-            <div>
-              <label className="block text-xs font-medium text-[#5C5248] dark:text-[#C6BAB0] mb-2">
-                Upload Cover Artwork (optional)
-              </label>
-              <input
-                type="file"
-                accept="image/png,image/jpeg,image/webp"
-                onChange={handleCoverUpload}
-                className="text-xs text-[#5C5248]"
-              />
+            <div className="space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-[#5C5248] dark:text-[#C6BAB0]">
+                  Cover Artwork (optional)
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 gap-1.5 rounded-md border border-[#E5DDD0] dark:border-[#332B25] bg-[#F4EFE6]/70 dark:bg-[#1C1815] p-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCoverMode('upload');
+                    setCoverError('');
+                  }}
+                  className={`inline-flex items-center justify-center gap-1.5 rounded py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                    coverMode === 'upload'
+                      ? 'bg-[#FFFFFF] dark:bg-[#2A231E] text-[#1F1A17] dark:text-[#F2ECE3] shadow-xs'
+                      : 'text-[#7C7064] hover:text-[#1F1A17] dark:hover:text-[#F2ECE3]'
+                  }`}
+                >
+                  <ImageIcon className="h-3.5 w-3.5" />
+                  <span>Upload Image</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCoverMode('url');
+                    setCoverError('');
+                  }}
+                  className={`inline-flex items-center justify-center gap-1.5 rounded py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                    coverMode === 'url'
+                      ? 'bg-[#FFFFFF] dark:bg-[#2A231E] text-[#1F1A17] dark:text-[#F2ECE3] shadow-xs'
+                      : 'text-[#7C7064] hover:text-[#1F1A17] dark:hover:text-[#F2ECE3]'
+                  }`}
+                >
+                  <Link2 className="h-3.5 w-3.5" />
+                  <span>Image URL</span>
+                </button>
+              </div>
+
+              {coverMode === 'upload' ? (
+                <label
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    setCoverDragging(true);
+                  }}
+                  onDragLeave={() => setCoverDragging(false)}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    setCoverDragging(false);
+                    const file = e.dataTransfer.files?.[0];
+                    if (file) void processCoverFile(file);
+                  }}
+                  className={`flex flex-col items-center justify-center rounded-md border border-dashed px-4 py-5 text-center transition-colors cursor-pointer ${
+                    coverDragging
+                      ? 'border-[#6B4423] bg-[#F4EFE6] dark:border-[#C89F5C] dark:bg-[#26201B]'
+                      : 'border-[#C7B7A2] dark:border-[#4A3D34] bg-[#FFFFFF]/70 dark:bg-[#1E1916] hover:border-[#6B4423]'
+                  }`}
+                >
+                  <Upload className="h-4 w-4 text-[#6B4423] dark:text-[#D4AE6A]" />
+                  <span className="mt-2 text-xs font-medium text-[#1F1A17] dark:text-[#F2ECE3]">
+                    {coverProcessing ? 'Optimizing cover...' : 'Click to upload or drag & drop'}
+                  </span>
+                  <span className="mt-0.5 text-[11px] text-[#7C7064]">
+                    PNG, JPEG, or WebP · max 8 MB
+                  </span>
+                  {coverFileLabel && (
+                    <span className="mt-1.5 text-[11px] font-medium text-[#6B4423] dark:text-[#D4AE6A] truncate max-w-full">
+                      {coverFileLabel}
+                    </span>
+                  )}
+                  <input
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                    onChange={handleCoverUpload}
+                    disabled={coverProcessing}
+                    className="hidden"
+                  />
+                </label>
+              ) : (
+                <div className="space-y-2">
+                  <div className="flex gap-2">
+                    <input
+                      type="url"
+                      value={coverUrlInput}
+                      onChange={(e) => {
+                        setCoverUrlInput(e.target.value);
+                        if (coverError) setCoverError('');
+                      }}
+                      onBlur={() => {
+                        if (coverUrlInput.trim()) handleApplyCoverUrl();
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          handleApplyCoverUrl();
+                        }
+                      }}
+                      placeholder="https://example.com/cover.jpg"
+                      className="flex-1 min-w-0 rounded-md border border-[#DCD2C4] dark:border-[#3A312A] bg-[#FFFFFF] dark:bg-[#1E1916] px-3 py-2 text-xs focus:border-[#6B4423] focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => handleApplyCoverUrl()}
+                      className="rounded-md bg-[#6B4423] dark:bg-[#C89F5C] px-3 py-2 text-xs font-semibold text-[#FAF7F2] dark:text-[#1A1410] hover:bg-[#533319] transition-colors cursor-pointer shrink-0"
+                    >
+                      Apply
+                    </button>
+                  </div>
+                  <p className="text-[11px] text-[#7C7064]">
+                    Paste a direct link to a PNG, JPEG, or WebP cover image.
+                  </p>
+                </div>
+              )}
+
+              {coverError && (
+                <p className="text-xs text-[#7A3528] dark:text-[#E7A396]">
+                  {coverError}
+                </p>
+              )}
+
               {coverUrl && (
                 <button
                   type="button"
-                  onClick={() => setCoverUrl(null)}
-                  className="mt-2 block text-xs text-[#7A3528] hover:underline cursor-pointer"
+                  onClick={() => {
+                    setCoverUrl(null);
+                    setCoverUrlInput('');
+                    setCoverFileLabel(null);
+                    setCoverError('');
+                  }}
+                  className="block text-xs text-[#7A3528] dark:text-[#E09B8C] hover:underline cursor-pointer"
                 >
-                  Use typographic cloth cover instead
+                  Remove cover image & use cloth-bound cover
                 </button>
               )}
             </div>

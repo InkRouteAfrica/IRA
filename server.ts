@@ -32,6 +32,7 @@ import {
 import { optionalAuth, requireAuth, requireRoles, type AuthRequest } from './src/middleware/auth.ts';
 import { apiCache } from './server/cache.ts';
 import { countWords, processPdfManuscript } from './server/pdfProcessor.ts';
+import { sendManuscriptDeletedEmail, type EmailDeliveryStatus } from './server/mailer.ts';
 
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
@@ -66,6 +67,9 @@ function sanitizeUrl(url?: string | null): string | null {
   const trimmed = url.trim();
   if (!trimmed) return null;
   if (trimmed.startsWith('/')) return trimmed;
+  if (trimmed.startsWith('data:image/jpg;base64,')) {
+    return `data:image/jpeg;base64,${trimmed.slice('data:image/jpg;base64,'.length)}`;
+  }
   if (trimmed.startsWith('data:image/png;base64,') || trimmed.startsWith('data:image/jpeg;base64,') || trimmed.startsWith('data:image/webp;base64,')) {
     return trimmed;
   }
@@ -563,6 +567,12 @@ app.post('/api/books', requireAuth, requireRoles('writer', 'admin'), async (req:
   }
   try {
     const data = parsed.data;
+    const rawCover = typeof data.coverUrl === 'string' ? data.coverUrl.trim() : '';
+    const sanitizedCover = sanitizeUrl(data.coverUrl);
+    if (rawCover && !sanitizedCover) {
+      res.status(400).json({ error: 'Cover must be a valid HTTP/HTTPS image URL or a PNG, JPEG, or WebP upload.' });
+      return;
+    }
     const totalWords = data.chapters.reduce((sum, ch) => sum + countWords(ch.content), 0);
     const shouldPublish = req.dbUser!.role === 'admin' && data.publishImmediately === true;
     const [inserted] = await db
@@ -575,7 +585,7 @@ app.post('/api/books', requireAuth, requireRoles('writer', 'admin'), async (req:
         authorId: req.dbUser!.id,
         genre: data.genre.trim(),
         language: data.language.trim(),
-        coverUrl: sanitizeUrl(data.coverUrl),
+        coverUrl: sanitizedCover,
         coverTheme: data.coverTheme,
         manuscriptFilename: data.manuscriptFilename ?? null,
         status: shouldPublish ? 'published' : 'pending',
@@ -661,7 +671,15 @@ app.patch('/api/books/:id', requireAuth, async (req: AuthRequest, res) => {
     if (d.genre !== undefined) updateData.genre = d.genre.trim();
     if (d.language !== undefined) updateData.language = d.language.trim();
     if (d.coverTheme !== undefined) updateData.coverTheme = d.coverTheme;
-    if (d.coverUrl !== undefined) updateData.coverUrl = sanitizeUrl(d.coverUrl);
+    if (d.coverUrl !== undefined) {
+      const rawCover = typeof d.coverUrl === 'string' ? d.coverUrl.trim() : '';
+      const sanitizedCover = sanitizeUrl(d.coverUrl);
+      if (rawCover && !sanitizedCover) {
+        res.status(400).json({ error: 'Cover must be a valid HTTP/HTTPS image URL or a PNG, JPEG, or WebP upload.' });
+        return;
+      }
+      updateData.coverUrl = sanitizedCover;
+    }
     if (d.resubmit && (existing.status === 'rejected' || existing.status === 'withdrawn')) {
       updateData.status = 'pending';
       updateData.rejectionFeedback = null;
@@ -719,12 +737,19 @@ app.post('/api/books/:id/withdraw', requireAuth, async (req: AuthRequest, res) =
   }
 });
 
+const deleteBookBodySchema = z.object({
+  reason: z.string().trim().max(500).optional(),
+});
+
 app.delete('/api/books/:id', requireAuth, async (req: AuthRequest, res) => {
   const bookId = Number(req.params.id);
   if (!Number.isInteger(bookId) || bookId <= 0) {
     res.status(400).json({ error: 'Invalid book ID.' });
     return;
   }
+  const bodyParsed = deleteBookBodySchema.safeParse(req.body ?? {});
+  const reason = bodyParsed.success ? bodyParsed.data.reason?.trim() || '' : '';
+
   try {
     const [existing] = await db.select().from(books).where(eq(books.id, bookId)).limit(1);
     if (!existing) {
@@ -733,13 +758,80 @@ app.delete('/api/books/:id', requireAuth, async (req: AuthRequest, res) => {
     }
     const isAdmin = req.dbUser!.role === 'admin';
     const isOwner = existing.authorId === req.dbUser!.id;
-    if (!isAdmin && !(isOwner && existing.status !== 'published')) {
-      res.status(403).json({ error: 'Published books may only be removed by an administrator.' });
+    if (!isAdmin && !isOwner) {
+      res.status(403).json({ error: 'You do not have permission to delete this book.' });
       return;
     }
+
+    const [author] = await db
+      .select({ id: users.id, email: users.email, displayName: users.displayName })
+      .from(users)
+      .where(eq(users.id, existing.authorId))
+      .limit(1);
+
     await db.delete(books).where(eq(books.id, bookId));
+
+    let emailStatus: EmailDeliveryStatus | 'not_needed' = 'not_needed';
+
+    if (isAdmin && !isOwner) {
+      const reasonSuffix = reason ? ` Reason: ${reason}` : '';
+      await createNotification(
+        existing.authorId,
+        'submission',
+        'Manuscript Deleted',
+        `Your manuscript "${existing.title}" has been permanently deleted by an administrator.${reasonSuffix}`,
+        'writer',
+      );
+      if (author?.email) {
+        const result = await sendManuscriptDeletedEmail({
+          to: author.email,
+          recipientName: author.displayName,
+          bookTitle: existing.title,
+          authorName: author.displayName,
+          actor: 'admin',
+          reason,
+        });
+        emailStatus = result.status;
+      }
+    } else if (isOwner && !isAdmin) {
+      const admins = await db
+        .select({ id: users.id, email: users.email, displayName: users.displayName })
+        .from(users)
+        .where(eq(users.role, 'admin'));
+
+      const authorName = author?.displayName || req.dbUser!.displayName;
+      let anySent = false;
+      let anyFailed = false;
+
+      for (const admin of admins) {
+        await createNotification(
+          admin.id,
+          'submission',
+          'Manuscript Deleted by Author',
+          `"${existing.title}" by ${authorName} has been deleted by the writer.`,
+          'admin',
+        );
+        if (admin.email) {
+          const result = await sendManuscriptDeletedEmail({
+            to: admin.email,
+            recipientName: admin.displayName,
+            bookTitle: existing.title,
+            authorName,
+            actor: 'writer',
+          });
+          if (result.status === 'sent') anySent = true;
+          else if (result.status === 'failed') anyFailed = true;
+        }
+      }
+
+      if (admins.length > 0) {
+        emailStatus = anySent ? 'sent' : anyFailed ? 'failed' : 'not_configured';
+      }
+    }
+
     apiCache.invalidatePrefix('books:');
-    res.json({ deleted: true });
+    apiCache.invalidatePrefix('authors:');
+    res.json({ deleted: true, emailStatus });
   } catch (err) {
     console.error('Delete book failed:', err);
     res.status(500).json({ error: 'Unable to remove book.' });

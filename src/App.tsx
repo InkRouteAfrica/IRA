@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { onAuthStateChanged } from 'firebase/auth';
 import { auth, authFetch, logOut, signInWithGoogle } from './lib/firebase.ts';
-import type { AppView, AuthorProfile, BookSummary, CompetitionItem, UserProfile } from './types.ts';
+import type { AppView, AuthorProfile, BookSummary, CompetitionItem, NotificationItem, UserProfile } from './types.ts';
 import { Navbar } from './components/Navbar.tsx';
 import { HomeView } from './components/HomeView.tsx';
 import { DiscoverView } from './components/DiscoverView.tsx';
@@ -48,6 +48,7 @@ export default function App() {
   const [pendingRole, setPendingRole] = useState<'reader' | 'writer'>('reader');
   const [authBusy, setAuthBusy] = useState(false);
   const [judgeUpgradeBanner, setJudgeUpgradeBanner] = useState(false);
+  const [deletionAlerts, setDeletionAlerts] = useState<NotificationItem[]>([]);
   const signingInRef = useRef(false);
 
   // Sync Tailwind v4 dark class
@@ -82,6 +83,20 @@ export default function App() {
     }
   }, []);
 
+  const loadDeletionAlerts = useCallback(async () => {
+    try {
+      const res = await authFetch('/api/notifications');
+      if (!res.ok) return;
+      const data = await res.json();
+      const items: NotificationItem[] = data.notifications || [];
+      setDeletionAlerts(
+        items.filter((n) => !n.isRead && n.title.startsWith('Manuscript Deleted')),
+      );
+    } catch {
+      // ignore alert polling errors
+    }
+  }, []);
+
   const loadCurrentUser = useCallback(async (): Promise<UserProfile | null> => {
     try {
       const res = await authFetch('/api/me');
@@ -94,14 +109,20 @@ export default function App() {
           }
           return nextUser;
         });
+        if ((nextUser.unreadNotifications ?? 0) > 0) {
+          void loadDeletionAlerts();
+        } else {
+          setDeletionAlerts([]);
+        }
         return nextUser;
       }
       return null;
     } catch {
       setUser(null);
+      setDeletionAlerts([]);
       return null;
     }
-  }, []);
+  }, [loadDeletionAlerts]);
 
   useEffect(() => {
     loadCatalog();
@@ -122,12 +143,13 @@ export default function App() {
       } else {
         setUser(null);
         setJudgeUpgradeBanner(false);
+        setDeletionAlerts([]);
       }
     });
     return () => unsub();
   }, [loadCatalog, loadCurrentUser]);
 
-  // Re-sync current user role on window focus so live Judge upgrades appear immediately
+  // Re-sync current user role and alerts on window focus and periodically
   useEffect(() => {
     const handleFocus = () => {
       if (auth.currentUser) {
@@ -135,8 +157,26 @@ export default function App() {
       }
     };
     window.addEventListener('focus', handleFocus);
-    return () => window.removeEventListener('focus', handleFocus);
+    const interval = window.setInterval(() => {
+      if (auth.currentUser) {
+        loadCurrentUser();
+      }
+    }, 30_000);
+    return () => {
+      window.removeEventListener('focus', handleFocus);
+      window.clearInterval(interval);
+    };
   }, [loadCurrentUser]);
+
+  const dismissDeletionAlert = async (alertId: number) => {
+    setDeletionAlerts((prev) => prev.filter((a) => a.id !== alertId));
+    setUser((prev) =>
+      prev
+        ? { ...prev, unreadNotifications: Math.max(0, (prev.unreadNotifications ?? 1) - 1) }
+        : prev,
+    );
+    await authFetch(`/api/notifications/${alertId}/read`, { method: 'PATCH' }).catch(() => {});
+  };
 
   const openSignIn = (preferredRole: 'reader' | 'writer' = 'reader') => {
     setAuthError('');
@@ -180,6 +220,12 @@ export default function App() {
           return;
         }
 
+        if (synced.role === 'admin') {
+          setAuthModalOpen(false);
+          setView('admin');
+          return;
+        }
+
         setAuthModalOpen(false);
         return;
       }
@@ -204,10 +250,52 @@ export default function App() {
     }
   };
 
+  const handleDirectSignIn = async () => {
+    setAuthError('');
+    setAuthBusy(true);
+    try {
+      signingInRef.current = true;
+      await signInWithGoogle();
+      const synced = await loadCurrentUser();
+      if (!synced) {
+        throw new Error('Could not complete sign-in. Please try again.');
+      }
+
+      if (synced.role === 'admin') {
+        setAuthModalOpen(false);
+        setView('admin');
+        return;
+      }
+
+      if (synced.role === 'judge') {
+        setJudgeUpgradeBanner(true);
+        setAuthModalOpen(false);
+        setView('judge');
+        return;
+      }
+
+      if (!synced.onboardingComplete) {
+        setPendingRole(synced.role === 'writer' ? 'writer' : 'reader');
+        setAuthModalMode('onboarding');
+        setAuthModalOpen(true);
+        return;
+      }
+
+      setAuthModalOpen(false);
+      setView(synced.role === 'writer' ? 'writer' : 'library');
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Sign-in was cancelled.');
+    } finally {
+      signingInRef.current = false;
+      setAuthBusy(false);
+    }
+  };
+
   const handleSignOut = async () => {
     await logOut();
     setUser(null);
     setJudgeUpgradeBanner(false);
+    setDeletionAlerts([]);
     setAuthModalOpen(false);
     setView('home');
   };
@@ -275,6 +363,7 @@ export default function App() {
           error={authError}
           onClose={authModalMode === 'signin' ? () => setAuthModalOpen(false) : undefined}
           onSelect={handleRoleConfirm}
+          onDirectSignIn={handleDirectSignIn}
         />
       </>
     );
@@ -315,6 +404,34 @@ export default function App() {
                 type="button"
                 onClick={() => setJudgeUpgradeBanner(false)}
                 className="opacity-75 hover:opacity-100 cursor-pointer"
+              >
+                Dismiss
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {deletionAlerts.length > 0 && (
+        <div className="border-b border-[#7A3528]/35 bg-[#F9EFEC] dark:bg-[#2B1B18] px-4 py-2.5">
+          <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 text-xs text-[#7A3528] dark:text-[#E7A396]">
+            <span>
+              <strong className="font-semibold">{deletionAlerts[0].title}:</strong>{' '}
+              {deletionAlerts[0].message}
+              {deletionAlerts.length > 1 ? ` (+${deletionAlerts.length - 1} more alert${deletionAlerts.length > 2 ? 's' : ''})` : ''}
+            </span>
+            <div className="flex items-center gap-4 shrink-0">
+              <button
+                type="button"
+                onClick={() => setNotifOpen(true)}
+                className="font-semibold underline cursor-pointer"
+              >
+                View Alerts
+              </button>
+              <button
+                type="button"
+                onClick={() => void dismissDeletionAlert(deletionAlerts[0].id)}
+                className="opacity-80 hover:opacity-100 cursor-pointer"
               >
                 Dismiss
               </button>
@@ -490,9 +607,18 @@ export default function App() {
         open={notifOpen}
         onClose={() => setNotifOpen(false)}
         onNavigate={handleNavigate}
-        onMarkedRead={() =>
-          setUser((prev) => (prev ? { ...prev, unreadNotifications: 0 } : prev))
-        }
+        onMarkedRead={() => {
+          setDeletionAlerts([]);
+          setUser((prev) => (prev ? { ...prev, unreadNotifications: 0 } : prev));
+        }}
+        onItemRead={(id) => {
+          setDeletionAlerts((prev) => prev.filter((a) => a.id !== id));
+          setUser((prev) =>
+            prev
+              ? { ...prev, unreadNotifications: Math.max(0, (prev.unreadNotifications ?? 1) - 1) }
+              : prev,
+          );
+        }}
       />
 
       {user && (
@@ -512,6 +638,7 @@ export default function App() {
         error={authError}
         onClose={authModalMode === 'signin' ? () => setAuthModalOpen(false) : undefined}
         onSelect={handleRoleConfirm}
+        onDirectSignIn={handleDirectSignIn}
       />
     </div>
   );
