@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { auth, authFetch, logOut, onAuthStateChanged, signInWithGoogle } from './lib/firebase.ts';
+import { auth, authFetch, logOut, onAuthStateChanged, optionalAuthFetch, signInWithGoogle } from './lib/firebase.ts';
 import type { AppView, AuthorProfile, BookSummary, CompetitionItem, NotificationItem, UserProfile } from './types.ts';
 import { Navbar } from './components/Navbar.tsx';
 import { HomeView } from './components/HomeView.tsx';
