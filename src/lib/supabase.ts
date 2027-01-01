@@ -18,28 +18,95 @@ export async function supabaseFetch(input: string, init: RequestInit = {}): Prom
   const method = (init.method || 'GET').toUpperCase();
   const body = typeof init.body === 'string' ? JSON.parse(init.body) : {};
 
-  // 1. Current user profile (/api/me or /api/auth/sync)
-  if (path === '/api/me' || path === '/api/auth/sync') {
+    // 1. Current user profile (/api/me, /api/auth/sync, or role/profile update)
+  if (path === '/api/me' || path === '/api/auth/sync' || path === '/api/users/me' || path === '/api/profile') {
     const { data: { user } } = await supabase.auth.getUser();
     if (!user) return jsonResponse({ error: 'Not signed in' }, 401);
 
+    const email = (user.email || '').toLowerCase();
+    const isAdminEmail = ['preciousjace715@gmail.com', 'preciousjace15@gmail.com'].includes(email);
+
+    // Check if this email has a pending judge invitation
+    const { data: invite } = await supabase
+      .from('judge_invitations')
+      .select('*')
+      .eq('email', email)
+      .eq('status', 'pending')
+      .maybeSingle();
+
     let { data: profile } = await supabase.from('users').select('*').eq('uid', user.id).single();
+
     if (!profile) {
+      const assignedRole = isAdminEmail ? 'admin' : invite ? 'judge' : (body.role || 'reader');
       const { data: created } = await supabase
         .from('users')
         .insert({
           uid: user.id,
           email: user.email || '',
-          display_name: user.user_metadata?.full_name || user.email?.split('@')[0] || 'Reader',
+          display_name: user.user_metadata?.full_name || email.split('@')[0] || 'Reader',
+          role: assignedRole,
+          onboarding_complete: isAdminEmail || !!invite || !!body.onboardingComplete,
           avatar_url: user.user_metadata?.avatar_url || null,
           email_verified: !!user.email_confirmed_at,
         })
         .select()
         .single();
       profile = created;
+    } else if (method === 'PATCH' || method === 'PUT' || method === 'POST') {
+      // Handle Reader / Writer onboarding selection or profile edits
+      const updates: Record<string, unknown> = { updated_at: new Date().toISOString() };
+      if (body.role && ['reader', 'writer'].includes(body.role) && profile.role !== 'admin') {
+        updates.role = body.role;
+      }
+      if (typeof body.onboardingComplete === 'boolean') updates.onboarding_complete = body.onboardingComplete;
+      if (typeof body.displayName === 'string') updates.display_name = body.displayName;
+      if (typeof body.bio === 'string') updates.bio = body.bio;
+      if (typeof body.country === 'string') updates.country = body.country;
+
+      const { data: updated } = await supabase
+        .from('users')
+        .update(updates)
+        .eq('id', profile.id)
+        .select()
+        .single();
+      if (updated) profile = updated;
+    } else if (isAdminEmail && profile.role !== 'admin') {
+      const { data: promoted } = await supabase
+        .from('users')
+        .update({ role: 'admin', onboarding_complete: true })
+        .eq('id', profile.id)
+        .select()
+        .single();
+      if (promoted) profile = promoted;
+    } else if (invite && profile.role !== 'judge' && profile.role !== 'admin') {
+      await supabase
+        .from('judge_invitations')
+        .update({ status: 'accepted', accepted_at: new Date().toISOString() })
+        .eq('id', invite.id);
+      const { data: promoted } = await supabase
+        .from('users')
+        .update({ role: 'judge', onboarding_complete: true })
+        .eq('id', profile.id)
+        .select()
+        .single();
+      if (promoted) profile = promoted;
     }
-    return jsonResponse({ user: profile, profile });
+
+    const mappedUser = profile
+      ? {
+          ...profile,
+          displayName: profile.display_name,
+          avatarUrl: profile.avatar_url,
+          socialLinks: profile.social_links,
+          emailVerified: profile.email_verified,
+          isFeaturedAuthor: profile.is_featured_author,
+          onboardingComplete: profile.onboarding_complete,
+        }
+      : null;
+
+    return jsonResponse({ user: mappedUser, profile: mappedUser });
   }
+
 
   // 2. Catalog & Books (/api/books)
   if (path === '/api/books' && method === 'GET') {
