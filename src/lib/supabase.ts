@@ -1,4 +1,7 @@
 import { createClient } from '@supabase/supabase-js';
+import * as pdfjsLib from 'pdfjs-dist';
+
+pdfjsLib.GlobalWorkerOptions.workerSrc = `https://unpkg.com{pdfjsLib.version}/build/pdf.worker.min.mjs`;
 
 const supabaseUrl = import.meta.env.VITE_SUPABASE_URL || '';
 const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY || '';
@@ -12,13 +15,87 @@ function jsonResponse(data: unknown, status = 200): Response {
   });
 }
 
+function mapBook(b: any) {
+  return {
+    ...b,
+    authorId: b.author_id,
+    authorName: b.author?.display_name || 'InkRoute Author',
+    coverUrl: b.cover_url,
+    coverTheme: b.cover_theme,
+    manuscriptFilename: b.manuscript_filename,
+    rejectionFeedback: b.rejection_feedback,
+    isFeatured: b.is_featured,
+    monetizationTier: b.monetization_tier,
+    priceCents: b.price_cents,
+    royaltyPercent: b.royalty_percent,
+    sponsorName: b.sponsor_name,
+    wordCount: b.word_count,
+    readCount: b.read_count,
+    ratingAvg: b.rating_avg,
+    ratingCount: b.rating_count,
+    publishedAt: b.published_at,
+    createdAt: b.created_at,
+  };
+}
+
+async function getCurrentDbUser() {
+  const { data: { user } } = await supabase.auth.getUser();
+  if (!user) return null;
+  const { data: profile } = await supabase.from('users').select('*').eq('uid', user.id).maybeSingle();
+  return profile;
+}
+
+async function extractPdfChapters(file: File) {
+  const buffer = await file.arrayBuffer();
+  const pdf = await pdfjsLib.getDocument({ data: buffer }).promise;
+  let fullText = '';
+
+  for (let i = 1; i <= pdf.numPages; i++) {
+    const page = await pdf.getPage(i);
+    const content = await page.getTextContent();
+    const strings = content.items.map((item: any) => ('str' in item ? item.str : ''));
+    fullText += strings.join(' ') + '\n\n';
+  }
+
+  const cleaned = fullText.replace(/\r/g, '').trim();
+  const chapterRegex = /(?:^|\n)\s*(chapter\s+(?:\d+|[ivxlcdm]+|one|two|three|four|five|six|seven|eight|nine|ten)[^\n]*)/gi;
+  const parts = cleaned.split(chapterRegex).filter((p) => p.trim().length > 0);
+
+  const chapters: { chapterNumber: number; title: string; content: string; wordCount: number }[] = [];
+  if (parts.length > 1) {
+    let num = 1;
+    for (let i = 0; i < parts.length; i += 2) {
+      const heading = parts[i].trim();
+      const bodyText = (parts[i + 1] || '').trim();
+      const words = bodyText.split(/\s+/).filter(Boolean).length;
+      chapters.push({ chapterNumber: num++, title: heading, content: bodyText, wordCount: words });
+    }
+  } else {
+    const words = cleaned.split(/\s+/).filter(Boolean).length;
+    chapters.push({
+      chapterNumber: 1,
+      title: 'Chapter One',
+      content: cleaned || 'Extracted text appears here. You may edit or add chapters below.',
+      wordCount: words,
+    });
+  }
+
+  const totalWords = chapters.reduce((acc, c) => acc + c.wordCount, 0);
+  return {
+    filename: file.name,
+    pageCount: pdf.numPages,
+    totalWords,
+    chapters,
+  };
+}
+
 export async function supabaseFetch(input: string, init: RequestInit = {}): Promise<Response> {
   const url = new URL(input, window.location.origin);
   const path = url.pathname;
   const method = (init.method || 'GET').toUpperCase();
   const body = typeof init.body === 'string' ? JSON.parse(init.body) : {};
 
-    // 1. Current user profile (/api/me, /api/auth/sync, or role/profile update)
+  // 1. Current user profile & role sync
   if (path === '/api/me' || path === '/api/auth/sync' || path === '/api/users/me' || path === '/api/profile') {
     const { data: { user } } = await supabase.auth.getUser();
     if (!user) return jsonResponse({ error: 'Not signed in' }, 401);
@@ -26,7 +103,6 @@ export async function supabaseFetch(input: string, init: RequestInit = {}): Prom
     const email = (user.email || '').toLowerCase();
     const isAdminEmail = ['preciousjace715@gmail.com', 'preciousjace15@gmail.com'].includes(email);
 
-    // Check if this email has a pending judge invitation
     const { data: invite } = await supabase
       .from('judge_invitations')
       .select('*')
@@ -34,7 +110,7 @@ export async function supabaseFetch(input: string, init: RequestInit = {}): Prom
       .eq('status', 'pending')
       .maybeSingle();
 
-    let { data: profile } = await supabase.from('users').select('*').eq('uid', user.id).single();
+    let { data: profile } = await supabase.from('users').select('*').eq('uid', user.id).maybeSingle();
 
     if (!profile) {
       const assignedRole = isAdminEmail ? 'admin' : invite ? 'judge' : (body.role || 'reader');
@@ -53,7 +129,6 @@ export async function supabaseFetch(input: string, init: RequestInit = {}): Prom
         .single();
       profile = created;
     } else if (method === 'PATCH' || method === 'PUT' || method === 'POST') {
-      // Handle Reader / Writer onboarding selection or profile edits
       const updates: Record<string, unknown> = { updated_at: new Date().toISOString() };
       if (body.role && ['reader', 'writer'].includes(body.role) && profile.role !== 'admin') {
         updates.role = body.role;
@@ -78,18 +153,6 @@ export async function supabaseFetch(input: string, init: RequestInit = {}): Prom
         .select()
         .single();
       if (promoted) profile = promoted;
-    } else if (invite && profile.role !== 'judge' && profile.role !== 'admin') {
-      await supabase
-        .from('judge_invitations')
-        .update({ status: 'accepted', accepted_at: new Date().toISOString() })
-        .eq('id', invite.id);
-      const { data: promoted } = await supabase
-        .from('users')
-        .update({ role: 'judge', onboarding_complete: true })
-        .eq('id', profile.id)
-        .select()
-        .single();
-      if (promoted) profile = promoted;
     }
 
     const mappedUser = profile
@@ -107,18 +170,42 @@ export async function supabaseFetch(input: string, init: RequestInit = {}): Prom
     return jsonResponse({ user: mappedUser, profile: mappedUser });
   }
 
+  // 2. PDF Manuscript Extraction (/api/manuscripts/extract)
+  if (path === '/api/manuscripts/extract' && method === 'POST') {
+    try {
+      if (!(init.body instanceof FormData)) {
+        return jsonResponse({ error: 'No PDF file provided.' }, 400);
+      }
+      const file = init.body.get('file');
+      if (!(file instanceof File)) {
+        return jsonResponse({ error: 'Invalid PDF file.' }, 400);
+      }
+      const extracted = await extractPdfChapters(file);
+      return jsonResponse(extracted);
+    } catch (err) {
+      return jsonResponse({ error: err instanceof Error ? err.message : 'PDF extraction failed.' }, 500);
+    }
+  }
 
-  // 2. Catalog & Books (/api/books)
+  // 3. Books: List (public catalog, ?mine=true for writer, or ?status=all for admin)
   if (path === '/api/books' && method === 'GET') {
+    const mine = url.searchParams.get('mine') === 'true';
+    const includeAll = url.searchParams.get('all') === 'true' || url.searchParams.get('status') === 'all';
     const genre = url.searchParams.get('genre');
     const search = url.searchParams.get('search') || url.searchParams.get('q');
 
     let query = supabase
       .from('books')
       .select('*, author:users!books_author_id_fkey(id, display_name, avatar_url, country, bio, is_featured_author)')
-      .eq('status', 'published')
-      .order('is_featured', { ascending: false })
       .order('created_at', { ascending: false });
+
+    if (mine) {
+      const me = await getCurrentDbUser();
+      if (!me) return jsonResponse({ books: [] });
+      query = query.eq('author_id', me.id);
+    } else if (!includeAll) {
+      query = query.eq('status', 'published');
+    }
 
     if (genre && genre !== 'All') query = query.eq('genre', genre);
     if (search) query = query.ilike('title', `%${search}%`);
@@ -126,83 +213,51 @@ export async function supabaseFetch(input: string, init: RequestInit = {}): Prom
     const { data, error } = await query;
     if (error) return jsonResponse({ error: error.message }, 500);
 
-    const formatted = (data || []).map((b: any) => ({
-      ...b,
-      authorId: b.author_id,
-      authorName: b.author?.display_name || 'InkRoute Author',
-      coverUrl: b.cover_url,
-      coverTheme: b.cover_theme,
-      wordCount: b.word_count,
-      readCount: b.read_count,
-      ratingAvg: b.rating_avg,
-      ratingCount: b.rating_count,
-      isFeatured: b.is_featured,
-      monetizationTier: b.monetization_tier,
-      priceCents: b.price_cents,
-      publishedAt: b.published_at,
-    }));
-
+    const formatted = (data || []).map(mapBook);
     return jsonResponse({ books: formatted, items: formatted });
   }
 
-  // 3. Single Book & Chapters (/api/books/:slugOrId)
-  const bookMatch = path.match(/^\/api\/books\/([^/]+)$/);
-  if (bookMatch && method === 'GET') {
-    const idOrSlug = decodeURIComponent(bookMatch[1]);
-    const isNumeric = /^\d+$/.test(idOrSlug);
-    const { data: book, error } = await supabase
+  // 4. Submit New Book Manuscript (/api/books POST)
+  if (path === '/api/books' && method === 'POST') {
+    const me = await getCurrentDbUser();
+    if (!me) return jsonResponse({ error: 'Please sign in to submit a manuscript.' }, 401);
+
+    const slugBase = (body.title || 'untitled')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/(^-|-$)/g, '');
+    const slug = `${slugBase}-${Date.now().toString(36)}`;
+    const chaps = Array.isArray(body.chapters) ? body.chapters : [];
+    const totalWords = chaps.reduce(
+      (sum: number, c: any) => sum + (c.wordCount || String(c.content || '').split(/\s+/).filter(Boolean).length),
+      0,
+    );
+
+    const { data: createdBook, error: bookErr } = await supabase
       .from('books')
+      .insert({
+        slug,
+        title: body.title,
+        subtitle: body.subtitle || '',
+        description: body.description || '',
+        author_id: me.id,
+        genre: body.genre || 'Literary Fiction',
+        language: body.language || 'English',
+        cover_url: body.coverUrl || null,
+        cover_theme: body.coverTheme || 'walnut',
+        manuscript_filename: body.manuscriptFilename || null,
+        status: 'pending',
+        word_count: totalWords,
+      })
       .select('*, author:users!books_author_id_fkey(*)')
-      .eq(isNumeric ? 'id' : 'slug', isNumeric ? Number(idOrSlug) : idOrSlug)
       .single();
 
-    if (error || !book) return jsonResponse({ error: 'Book not found' }, 404);
+    if (bookErr || !createdBook) {
+      return jsonResponse({ error: bookErr?.message || 'Failed to save manuscript.' }, 500);
+    }
 
-    const { data: chaps } = await supabase
-      .from('chapters')
-      .select('*')
-      .eq('book_id', book.id)
-      .order('chapter_number', { ascending: true });
-
-    const { data: revs } = await supabase
-      .from('reviews')
-      .select('*, user:users!reviews_user_id_fkey(id, display_name, avatar_url)')
-      .eq('book_id', book.id)
-      .order('created_at', { ascending: false });
-
-    return jsonResponse({
-      book: { ...book, authorName: book.author?.display_name || 'InkRoute Author' },
-      chapters: chaps || [],
-      reviews: revs || [],
-    });
-  }
-
-  // 4. Featured Authors (/api/authors)
-  if (path === '/api/authors' && method === 'GET') {
-    const { data } = await supabase.from('users').select('*').eq('role', 'writer');
-    return jsonResponse({ authors: data || [] });
-  }
-
-  // 5. Discussions (/api/discussions)
-  if (path === '/api/discussions' && method === 'GET') {
-    const { data } = await supabase
-      .from('discussions')
-      .select('*, author:users!discussions_author_id_fkey(id, display_name, avatar_url)')
-      .order('created_at', { ascending: false });
-    return jsonResponse({ discussions: data || [] });
-  }
-
-  // 6. Competitions (/api/competitions)
-  if (path === '/api/competitions' && method === 'GET') {
-    const { data } = await supabase.from('competitions').select('*').order('deadline', { ascending: true });
-    return jsonResponse({ competitions: data || [] });
-  }
-
-  // 7. Reading List / Notifications fallback
-  if (path.startsWith('/api/reading-list')) return jsonResponse({ items: [], readingList: [] });
-  if (path.startsWith('/api/notifications')) return jsonResponse({ notifications: [], unreadCount: 0 });
-
-  // Safe empty fallback for any secondary endpoint
-  if (method === 'GET') return jsonResponse({});
-  return jsonResponse({ ok: true, ...body });
-}
+    if (chaps.length > 0) {
+      await supabase.from('chapters').insert(
+        chaps.map((c: any, idx: number) => ({
+          book_id: createdBook.id,
+          chapter_number: c.chapterNumber || idx + 1,
